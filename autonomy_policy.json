@@ -1,0 +1,7 @@
+{
+  "level": 1,
+  "allowed_metrics": ["auc", "recall", "ece"],
+  "tolerance_ceiling": 0.05,
+  "baseline_gap_ceiling": 0.05,
+  "audit_cost_multiple_ceiling": 3.0
+}
