@@ -862,36 +862,15 @@ class FitMetadata:
 # Memory measurement context manager
 # =============================================================================
 
-# tracemalloc is a process-global resource.  Concurrent fits on separate
-# instances would race on is_tracing / start / stop without this lock.
+# Avoid overlapping fit snapshots of the same process-wide trace.
 _tracemalloc_lock = threading.Lock()
 
 
 class _MemoryTracker:
-    """Track peak memory during a code block via tracemalloc + RSS.
+    """Track RSS and sample allocation tracing configured before the fit.
 
-    Thread-safe: a module-level lock ensures that only one fit() at a time
-    owns the tracemalloc session.  Other concurrent fits skip tracing and
-    report traced_peak_mb = 0.0, which is clearly distinguished from a
-    real measurement rather than a corrupted one.
-
-    Parameters
-    ----------
-    enable_tracing : bool, default True
-        When True (the original, unconditional behaviour -- used for
-        execution_mode='audit'), tracks both tracemalloc's line-level
-        allocation breakdown (``traced_peak_mb``) and process RSS
-        (``rss_mb``), exactly as before this parameter was added.
-        When False (used for execution_mode='production'), skips
-        tracemalloc entirely -- no start/stop/snapshot/compare -- and
-        reports traced_peak_mb=0.0, while still tracking the much
-        cheaper RSS delta in rss_mb. tracemalloc's per-allocation
-        overhead can dominate fit() wall time on categorical-heavy
-        inputs (every categorical cell takes a failed-cast/exception
-        round trip in the native layer before the GIL is released;
-        each such exception is itself further allocation that
-        tracemalloc has to record), so production workloads that don't
-        need the line-level breakdown can opt out of paying for it.
+    Start tracemalloc before launching worker threads to enable audit snapshots.
+    The trace includes allocations from the entire process.
     """
 
     def __init__(self, enable_tracing: bool = True) -> None:
@@ -899,42 +878,32 @@ class _MemoryTracker:
 
     def __enter__(self) -> _MemoryTracker:
         self._rss_before = _get_peak_rss_kb()
-        if not self.enable_tracing:
-            # production fast path: RSS only, no tracemalloc session at all.
-            self._lock_acquired = False
-            self._snap_before = None
-            self._started = False
-            return self
-        self._lock_acquired = _tracemalloc_lock.acquire(blocking=False)
+        self.traced_peak_mb = 0.0
         self._snap_before: tracemalloc.Snapshot | None = None
-        if self._lock_acquired:
-            if not tracemalloc.is_tracing():
-                tracemalloc.start()
-                self._started = True
-            else:
-                self._started = False
-            self._snap_before = tracemalloc.take_snapshot()
-        else:
-            self._started = False
-            self._snap_before = None
+        if self.enable_tracing and tracemalloc.is_tracing():
+            if _tracemalloc_lock.acquire(blocking=False):
+                try:
+                    self._snap_before = tracemalloc.take_snapshot()
+                except RuntimeError:
+                    pass
+                finally:
+                    if self._snap_before is None:
+                        _tracemalloc_lock.release()
         return self
 
     def __exit__(self, *exc: object) -> None:
-        if self._lock_acquired:
-            try:
-                if self._snap_before is not None:
-                    snap_after = tracemalloc.take_snapshot()
-                    stats = snap_after.compare_to(self._snap_before, "lineno")
-                    self.traced_peak_mb = sum(s.size for s in stats if s.size > 0) / 1e6
-                else:
-                    self.traced_peak_mb = 0.0
-            finally:
-                if self._started:
-                    tracemalloc.stop()
-                _tracemalloc_lock.release()
-        else:
-            self.traced_peak_mb = 0.0
         self.rss_mb = (_get_peak_rss_kb() - self._rss_before) / 1024
+        if self._snap_before is None:
+            return
+        try:
+            try:
+                snap_after = tracemalloc.take_snapshot()
+            except RuntimeError:
+                return
+            stats = snap_after.compare_to(self._snap_before, "lineno")
+            self.traced_peak_mb = sum(s.size for s in stats if s.size > 0) / 1e6
+        finally:
+            _tracemalloc_lock.release()
 
     @staticmethod
     def estimate_fit_bytes(

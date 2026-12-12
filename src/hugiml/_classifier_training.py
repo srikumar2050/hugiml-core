@@ -356,21 +356,8 @@ class _TrainingMixin:
             X_train = self._prebin_nan_cols(X_train)
         # ─────────────────────────────────────────────────────────────────
 
-        # Line-level allocation tracing (tracemalloc, inside _MemoryTracker)
-        # is independent of the audit/production retention distinction below.
-        # execution_mode='production' skips it, since it can dominate fit()
-        # wall time on categorical-heavy inputs and the line-level breakdown
-        # it provides is diagnostic rather than prediction-relevant.
-        # execution_mode='audit' (the default) keeps it active, tracking the
-        # same traced_peak_mb granularity as every other stage of fit().
-        #
-        # Internal cache-building fits performed by fast_grid_tune() set
-        # _fast_tune_cache_only and are tagged execution_mode='audit' purely
-        # so x_train_hup_ / x_train_downstream_ survive for reuse across the
-        # feature_mode variants built from the same cached fit -- that need
-        # is about which arrays are retained afterward, not about whether
-        # allocation tracing runs during the fit itself, so those fits skip
-        # tracing too regardless of the execution_mode tag they carry.
+        # Sample an active allocation trace for audit fits.
+        # Cache-building fits retain matrices without collecting snapshots.
         mem = _MemoryTracker(
             enable_tracing=(
                 getattr(self, "execution_mode", "audit") != "production"

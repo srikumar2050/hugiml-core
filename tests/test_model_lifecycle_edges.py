@@ -1545,3 +1545,33 @@ def test_shap_numeric_input_requires_feature_dimension():
 
     with pytest.raises(ValueError, match="shape"):
         aggregate_shap_to_features(np.zeros(3), None)
+
+
+@pytest.mark.parametrize(
+    ("enabled", "active", "expected_snapshots"),
+    [(True, False, 0), (False, True, 0), (True, True, 2)],
+)
+def test_memory_tracker_samples_only_an_active_trace(monkeypatch, enabled, active, expected_snapshots):
+    from hugiml import _classifier_support as support
+
+    snapshots = []
+
+    def unexpected_tracing_change():
+        pytest.fail("Fit changed the process-wide allocation tracer")
+
+    def snapshot():
+        snapshots.append(None)
+        return SimpleNamespace(compare_to=lambda *_: [SimpleNamespace(size=1_000_000)])
+
+    monkeypatch.setattr(support.tracemalloc, "is_tracing", lambda: active)
+    monkeypatch.setattr(support.tracemalloc, "start", unexpected_tracing_change)
+    monkeypatch.setattr(support.tracemalloc, "stop", unexpected_tracing_change)
+    monkeypatch.setattr(support.tracemalloc, "take_snapshot", snapshot)
+    monkeypatch.setattr(support, "_get_peak_rss_kb", lambda: 100)
+    with support._MemoryTracker(enable_tracing=enabled) as tracker:
+        with support._MemoryTracker(enable_tracing=enabled) as concurrent:
+            pass
+    assert len(snapshots) == expected_snapshots
+    assert tracker.traced_peak_mb == (1.0 if expected_snapshots else 0.0)
+    assert concurrent.traced_peak_mb == 0.0
+    assert tracker.rss_mb == 0.0
