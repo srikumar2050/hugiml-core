@@ -23,6 +23,10 @@ Explore HUGIML through interactive benchmark, causal-analysis, and governance da
 
 - [Governance Studio Demo](https://srikumar2050.github.io/hugiml-core/hugiml_governance_studio_demo.html) validation, representation review, data-quality analysis, monitoring, and case-level explanation views.
 
+## Governed agentic data science
+
+Run a synthetic churn workflow locally with deterministic experiments or three levels of Ollama-assisted model selection. Each run records the policy decisions, evaluation, and model audit artifacts. [Governed Agentic PoC](https://github.com/srikumar2050/hugiml-core/tree/governed-agentic-poc)
+
 ## Guided video demos
 
 - [Open the guided video demos](https://srikumar2050.github.io/hugiml-core/videos/)
