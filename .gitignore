@@ -8,3 +8,5 @@ __pycache__/
 coverage.xml
 runs/
 runs-*/
+htmlcov/
+coverage.html

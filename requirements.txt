@@ -1,3 +1,4 @@
 hugiml-core==1.1.24
-xgboost==3.4.1
+xgboost-cpu==3.4.1; platform_system == "Linux" and platform_machine == "x86_64"
+xgboost==3.4.1; platform_system != "Linux" or platform_machine != "x86_64"
 scikit-learn>=1.2,<1.10

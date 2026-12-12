@@ -81,7 +81,7 @@ Add `--explain` to any run for a plain-English summary of this evidence alongsid
 
 ## Quick start
 
-Use Python 3.12 or 3.13: `hugiml-core` 1.1.24 itself supports 3.9 through 3.13, but the pinned `xgboost==3.4.1` reference baseline only ships wheels for 3.12+. From the root of this branch:
+Use Python 3.12 or 3.13: `hugiml-core` 1.1.24 itself supports 3.9 through 3.13, but the XGBoost 3.4.1 baseline requires Python 3.12 or later. Linux x86-64 uses the CPU-only wheel. Other platforms use the standard package. Run the commands below from the branch root.
 
 ```bash
 python -m venv .venv
@@ -107,7 +107,7 @@ ollama pull qwen2.5:3b
 python agent.py --mode ollama --model qwen2.5:3b --out runs-ollama
 ```
 
-Use a fresh output directory for subsequent runs. Add `--autonomy-policy autonomy_policy.json` (or a path to an edited copy) to run at a higher governed-autonomy level; see "Governed autonomy levels" above.
+The bundled `autonomy_policy.json` selects Level 1. To try Level 2 or 3 with Ollama, copy the policy, set `"level"` to `2` or `3` in the copy, and pass that copy with `--autonomy-policy`. Use a fresh `--out` directory for each run. The examples below show all three levels.
 
 ### Compare selection policies on the same candidates
 
