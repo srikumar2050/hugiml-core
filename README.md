@@ -32,6 +32,10 @@ See HUGIML in action through interactive benchmark dashboards, Governance Studio
 
 ---
 
+### Governed agentic data science
+
+Run a synthetic churn workflow locally with deterministic experiments or three levels of Ollama-assisted model selection. Each run records the policy decisions, evaluation, and model audit artifacts. [Governed Agentic PoC](https://github.com/srikumar2050/hugiml-core/tree/governed-agentic-poc)
+
 ## Table of Contents
 
 1. [What Is HUG-IML?](#what-is-hug-iml)
@@ -1072,6 +1076,8 @@ Typical users should leave these settings at their defaults and tune model-level
 
 ## Pattern Pruning
 
+Use `PatternEditor.refit_rpte_direct_terms(X_tr, y_tr, terms)` to remove named direct terms from an RPTE model and refit its final logistic layer. The fitted trees and mined vocabulary remain available, including any tree use of the same raw sources. Recalibrate on held-out data if needed.
+
 In regulated domains, analysts often need to remove patterns that reference protected attributes, have high PSI, or are operationally invalid. HUGIML provides a controlled editing workflow with a JSON audit trail.
 
 ```python
@@ -1268,7 +1274,7 @@ clf2 = load_model("model.hugiml")
 sbom = generate_sbom(clf)
 ```
 
-`save_model()`/`load_model()` fully round-trip RPTE-based models (schema version 9+), including the fitted trees, final logistic layer, and reconstructable `base_estimator` configuration. Built-in logistic-regression and SGD estimators are stored as JSON/NumPy records. RPTE estimator state uses the archive's allowlisted restricted-pickle payload, while the surrounding `.hugiml` artifact remains versioned and can be HMAC-authenticated when `HUGIML_MODEL_HMAC_KEY` is configured. `load_model()` accepts recognized HUGIML model artifacts; it does not load arbitrary raw pickle files. Earlier supported schema versions remain readable.
+`save_model()`/`load_model()` fully round-trip RPTE-based models (schema version 9+), including the fitted trees, final logistic layer, and reconstructable `base_estimator` configuration. Built-in logistic-regression and SGD estimators are stored as JSON/NumPy records. RPTE estimator state is stored as structured JSON and NumPy data. Set `HUGIML_MODEL_HMAC_KEY` to load a signed artifact. Set `HUGIML_REQUIRE_MODEL_HMAC=true` to require authenticated files. `load_model()` accepts recognized HUGIML model artifacts; it does not load arbitrary raw pickle files. Earlier supported schema versions remain readable.
 
 ---
 
@@ -1620,6 +1626,8 @@ Kubernetes manifests are in [`kubernetes/deployment.yaml`](kubernetes/deployment
 |---|---|---|
 | [`ci.yml`](.github/workflows/ci.yml) | Every push / PR | Lint, type-check, coverage gate, native tests, sanitizer build, benchmark regression, wheel build |
 | [`release.yml`](.github/workflows/release.yml) | Git tag `v*.*.*` or manual dispatch | Build platform wheels and the source archive, generate an SBOM, assemble an advisory Docker scan image from the prebuilt CPython 3.12 Linux wheel, publish to PyPI, and create a GitHub release. The scan is retained for security visibility but does not block Python publication; manual runs may disable it. |
+
+Release validation exceeded 95% line coverage in the core package with both the base CI dependencies and the optional release dependencies.
 
 ---
 

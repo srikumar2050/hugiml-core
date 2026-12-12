@@ -171,6 +171,20 @@ class _BinningMixin:
             return 1.0
         return float(frac)
 
+    def _adaptive_selection_rows(self, y: np.ndarray) -> slice | np.ndarray:
+        """Select deterministic per-class samples for Python-side binning."""
+        fraction = self._adaptive_binning_sample_fraction_for_native()
+        if fraction >= 1.0 or not len(y):
+            return slice(None)
+        seed = int(self.adaptive_binning_sample_random_state) % (1 << 64)
+        rng = np.random.default_rng(seed)
+        samples = []
+        for label in np.unique(y):
+            bucket = np.flatnonzero(y == label)
+            size = int(np.ceil(len(bucket) * fraction))
+            samples.append(rng.choice(bucket, size=size, replace=False))
+        return np.sort(np.concatenate(samples))
+
     @staticmethod
     def _to_float_array(arr: Any, cat_mask: np.ndarray | None = None) -> tuple:
         """Split input into a numeric array and raw categorical arrays.
@@ -1035,7 +1049,7 @@ class _BinningMixin:
         Called by _fit_impl when adaptive_binning=True.  The method:
 
         1. Iterates over numerical columns, runs _adap_select_b to choose B_j.
-        2. Computes quantile edges on the training column and stores them in
+        2. Computes quantile edges on the selection rows and stores them in
            _bin_edges_ so they can be reapplied at predict time.
         3. Replaces each numerical column with string bin labels ([lo,hi)).
         4. Updates cat_cols_mask_ and is_int_mask_ to mark pre-binned features
@@ -1074,16 +1088,18 @@ class _BinningMixin:
             (j, name) for j, name in enumerate(col_names) if not (j < len(cat_mask) and cat_mask[j])
         ]
 
-        # parallel B-selection:
+        sample_rows = self._adaptive_selection_rows(y_arr)
+        y_selection = y_arr[sample_rows]
+
         def _select_one(j: int, name: str) -> tuple:
-            col = pd.to_numeric(X_df.iloc[:, j], errors="coerce").values
+            col = pd.to_numeric(X_df.iloc[:, j], errors="coerce").values[sample_rows]
             finite_mask = np.isfinite(col)
             if finite_mask.sum() < 10:
                 chosen = candidates[len(candidates) // 2]
                 scores = {b: 0.0 for b in candidates}
             else:
                 chosen, scores = _adap_select_b(
-                    col[finite_mask], y_arr[finite_mask], candidates, ratio
+                    col[finite_mask], y_selection[finite_mask], candidates, ratio
                 )
             edges = _adap_quantile_edges(col, chosen)
             return name, chosen, scores, edges
@@ -1579,11 +1595,13 @@ class _BinningMixin:
         ratio = float(self.min_marginal_gain_ratio)
         cat_mask = self.cat_cols_mask_
         col_names = list(X_df.columns)
-        y_codes = np.asarray(pd.factorize(np.asarray(y_arr), sort=True)[0], dtype=np.int64)
+        selection_rows = self._adaptive_selection_rows(y_arr)
+        selection = X_df.iloc[selection_rows]
+        y_codes = np.asarray(pd.factorize(y_arr[selection_rows], sort=True)[0], dtype=np.int64)
         n_classes = int(len(np.unique(y_codes)))
 
         survivors, _ = self._select_interaction_relaxed_survivors_from_frame(
-            X_df,
+            selection,
             y_codes,
             [str(name) for name in col_names],
             cat_mask,
@@ -1601,7 +1619,7 @@ class _BinningMixin:
             partners_by_feature.setdefault(right, []).append(left)
 
         raw_numeric: dict[str, np.ndarray] = {
-            str(name): pd.to_numeric(X_df.iloc[:, j], errors="coerce").to_numpy(dtype=np.float64)
+            str(name): pd.to_numeric(selection.iloc[:, j], errors="coerce").to_numpy(dtype=np.float64)
             for j, name in num_cols
         }
         self._bin_edges_: dict = {}

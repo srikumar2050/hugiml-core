@@ -47,8 +47,7 @@ def fitted_adaptive(bc_split):
         adaptive_binning=True,
         b_candidates=[2, 3, 5, 7, 10, 15],
         min_marginal_gain_ratio=0.02,
-        # This fixture exercises ordinary L=2 mining with adaptive bins.
-        # The interaction-relaxed path is disabled to keep this coverage focused.
+        # Use standard L=2 mining with adaptive bins.
         interaction_relaxed_mining=False,
     )
     clf.fit(Xtr, ytr)

@@ -401,17 +401,7 @@ class TestSBOMGeneration:
 
 
 # =============================================================================
-# base_estimator-valued hyperparameter round-tripping (schema v9)
-#
-# Before v9, save_model() called json.dumps(clf.get_params()) directly:
-# base_estimator is None for the pre-RPTE built-in logistic-regression
-# branch (the only case previously exercised), but for any estimator-valued
-# base_estimator (RPTE, bare or OneVsRestClassifier-wrapped) that raised
-# TypeError outright. End-to-end coverage against a real fitted RPTE model
-# lives in tests/test_rpte_interpretability.py (it needs the RPTE module);
-# these tests cover the helper functions directly, including the
-# allowlist/unreconstructable-fallback edges that aren't practical to
-# reach through an actual RPTE fit.
+# Estimator parameter serialization and constructor validation.
 # =============================================================================
 
 

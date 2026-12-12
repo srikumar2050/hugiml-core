@@ -771,7 +771,7 @@ def main() -> int:
 
 
 # =============================================================================
-# Consolidated unit coverage for shared grid and helper behavior
+# Shared grid and helper behavior.
 # =============================================================================
 
 
@@ -1182,3 +1182,18 @@ if __name__ == "__main__":
 
 def test_script_entrypoint_is_available() -> None:
     assert callable(main)
+
+
+def test_explicit_dashboard_config_scores_rare_multiclass_labels():
+    import numpy as np
+    from sklearn.datasets import make_classification
+
+    from hugiml.dashboard.runner import fit_hugiml_config
+
+    X, _ = make_classification(n_samples=300, n_features=6, random_state=31)
+    frame = pd.DataFrame(X, columns=list("abcdef"))
+    y = np.repeat([0, 1, 2], [198, 100, 2])
+    result = fit_hugiml_config(frame, y, params={"L": 1, "topK": 15, "n_jobs": 1}, cv=5)
+    assert result.status_ == "ok"
+    assert np.isfinite(result.best_score_)
+    assert [row["status"] for row in result.results_] == ["ok", "ok"]

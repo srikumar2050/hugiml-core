@@ -1886,9 +1886,13 @@ class LeafWiseBoundedLookaheadRPTEFeatureExtractor:
         return owners
 
     def growth_summary(self) -> list[dict[str, Any]]:
-        """Only meaningful when this fit actually used the bounded-
-        lookahead mechanism -- returns [] when it used the default backend
-        instead. Use rule_table() instead there."""
+        """Return bounded-lookahead growth diagnostics for each accepted split.
+
+        ``significance_p_value`` is the raw probe-set likelihood-ratio p-value.
+        It is separate from the split acceptance threshold and carries no
+        tree-wide or ensemble-wide error guarantee. Use ``rule_table()`` to
+        inspect fits that use the default backend.
+        """
         if self._default_fe is not None:
             return []
         rows: list[dict[str, Any]] = []

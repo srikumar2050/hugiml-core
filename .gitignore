@@ -103,3 +103,4 @@ native/*.o
 docker/.env
 
 !docker/.env.example
+docker/prometheus.token

@@ -56,9 +56,7 @@ void bind_prepare_transactions(py::module_& m)
             if (!is_precoded.is_none()) {
                 auto ipc = is_precoded.cast<
                     py::array_t<uint8_t, py::array::forcecast>>();
-                if (ipc.size() != p)
-                    throw std::invalid_argument(
-                        "is_precoded length must equal number of columns");
+                validate_1d_array(ipc, "is_precoded", p);
                 auto ipcb = ipc.unchecked<1>();
                 for (int j = 0; j < p; j++)
                     ipc_vec[j] = static_cast<bool>(ipcb(j));

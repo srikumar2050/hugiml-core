@@ -199,3 +199,11 @@ def test_cli_can_select_light_interface(monkeypatch) -> None:
     assert _cmd_ui(ui="light", port=8510, no_open=True) == 0
     assert captured["ui"] == "light"
     assert captured["port"] == 8510
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.1", "example.test"])
+def test_llm_dash_debug_rejects_non_loopback_hosts(host):
+    from hugiml.llm.launcher import launch
+
+    with pytest.raises(ValueError, match="debug mode requires a loopback host"):
+        launch(host=host, debug=True, no_open=True)

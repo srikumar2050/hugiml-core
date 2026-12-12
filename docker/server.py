@@ -31,6 +31,7 @@ HUGIML_AUTH_DISABLED        Set to "1" to bypass auth (development only).
 HUGIML_RATE_LIMIT           Requests per minute per client (default: 60).
 HUGIML_MAX_BODY_BYTES       Maximum request body size in bytes (default: 1MB).
 HUGIML_MODEL_HMAC_KEY       Hex HMAC key forwarded to the serialization layer.
+HUGIML_REQUIRE_MODEL_HMAC   Require signed models (default: true with API authentication).
 
 Endpoints
 ---------
@@ -49,20 +50,22 @@ import hmac
 import logging
 import os
 import time
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request, Security, status
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from hugiml.exceptions import HUGIMLTimeoutError
 from hugiml.serialization import load_model
 
 logging.basicConfig(
@@ -98,7 +101,7 @@ if _AUTH_DISABLED:
 # Validate HMAC configuration.  In production HUGIML_REQUIRE_MODEL_HMAC=true
 # must be paired with a strong HUGIML_MODEL_HMAC_KEY, otherwise model files
 # could be tampered with or substituted without detection.
-_require_hmac_env = os.environ.get("HUGIML_REQUIRE_MODEL_HMAC", "false").lower() in {
+_require_hmac_env = os.environ.get("HUGIML_REQUIRE_MODEL_HMAC", "false" if _AUTH_DISABLED else "true").lower() in {
     "1",
     "true",
     "yes",
@@ -135,7 +138,7 @@ def _load_model_at_startup() -> None:
     try:
         logger.info("Loading model from %s …", MODEL_PATH)
         t0 = time.perf_counter()
-        _clf = load_model(MODEL_PATH)
+        _clf = load_model(MODEL_PATH, require_hmac=_require_hmac_env, allow_pickle=_hmac_key_set)
         _clf.enable_monitoring(window_size=10_000)
         _load_time = time.perf_counter() - t0
         logger.info("Model loaded in %.3fs", _load_time)
@@ -183,36 +186,57 @@ limiter = Limiter(key_func=get_remote_address)
 # ---------------------------------------------------------------------------
 # Body size enforcement middleware
 # ---------------------------------------------------------------------------
-async def _enforce_body_size(
-    request: Request,
-    call_next: Callable[[Request], Awaitable[Response]],
-) -> Response:
-    content_length = request.headers.get("content-length")
-    if content_length:
-        try:
-            if int(content_length) > _MAX_BODY_BYTES:
-                return PlainTextResponse(
-                    f"Request body exceeds {_MAX_BODY_BYTES} bytes.",
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                )
-        except ValueError:
-            return PlainTextResponse(
-                "Invalid Content-Length header.",
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
+class RequestBodyLimitMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
 
-    body = await request.body()
-    if len(body) > _MAX_BODY_BYTES:
-        return PlainTextResponse(
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        content_length = Headers(scope=scope).get("content-length")
+        too_large = PlainTextResponse(
             f"Request body exceeds {_MAX_BODY_BYTES} bytes.",
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
         )
+        if content_length:
+            try:
+                declared_size = int(content_length)
+                if declared_size < 0:
+                    raise ValueError
+            except ValueError:
+                await PlainTextResponse("Invalid Content-Length header.", status_code=400)(
+                    scope, receive, send
+                )
+                return
+            if declared_size > _MAX_BODY_BYTES:
+                await too_large(scope, receive, send)
+                return
 
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": body, "more_body": False}
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            if len(body) + len(chunk) > _MAX_BODY_BYTES:
+                await too_large(scope, receive, send)
+                return
+            body.extend(chunk)
+            if not message.get("more_body", False):
+                break
 
-    request = Request(request.scope, receive)
-    return await call_next(request)
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if replayed:
+                return await receive()
+            replayed = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, replay, send)
 
 
 # ---------------------------------------------------------------------------
@@ -232,7 +256,7 @@ app = FastAPI(
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-app.middleware("http")(_enforce_body_size)
+app.add_middleware(RequestBodyLimitMiddleware)
 
 # ---------------------------------------------------------------------------
 # Request / response models
@@ -296,6 +320,64 @@ async def ready() -> dict[str, Any]:
     return {"status": "ready", "model_load_time_s": _load_time}
 
 
+def _prediction_frame(clf: Any, instances: list[dict[str, Any]]) -> pd.DataFrame:
+    expected = getattr(clf, "feature_names_in_", None)
+    if expected is None:
+        return pd.DataFrame(instances)
+    names = [str(name) for name in expected]
+    required = set(names)
+    for index, row in enumerate(instances):
+        if row.keys() != required:
+            raise ValueError(f"Instance {index} features do not match the fitted model.")
+    return pd.DataFrame.from_records(instances, columns=names)
+
+
+def _score_request(
+    clf: Any, req: PredictRequest, *, explain: bool
+) -> tuple[list[int | str], list[list[float]] | None, list[dict[str, Any]], float]:
+    started = time.perf_counter()
+    budget_ms = getattr(clf, "max_predict_ms", None)
+
+    def elapsed_ms() -> float:
+        return (time.perf_counter() - started) * 1000
+
+    def check_deadline() -> None:
+        if budget_ms is not None and elapsed_ms() > budget_ms:
+            raise HUGIMLTimeoutError("Prediction time budget exceeded.")
+
+    predictions: list[int | str] = []
+    probabilities: list[list[float]] | None = [] if req.return_proba else None
+    explanations: list[dict[str, Any]] = []
+    try:
+        X = _prediction_frame(clf, req.instances)
+        labels = clf.get_hug_features() if explain else []
+        chunk_size = min(100, len(X)) if budget_ms is not None else len(X)
+        for start in range(0, len(X), chunk_size):
+            check_deadline()
+            chunk = X.iloc[start : start + chunk_size]
+            if probabilities is not None:
+                probabilities.extend(clf.predict_proba(chunk).tolist())
+                check_deadline()
+            predictions.extend(clf.predict(chunk).tolist())
+            check_deadline()
+            if explain:
+                matrix = clf.transform_patterns(chunk).tocsr()
+                explanations.extend(
+                    {"patterns": [str(labels[j]) for j in matrix.getrow(i).nonzero()[1]]}
+                    for i in range(len(chunk))
+                )
+                check_deadline()
+    except HUGIMLTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Prediction time budget exceeded.",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Prediction request failed")
+        raise HTTPException(status_code=400, detail="Invalid prediction request.") from exc
+    return predictions, probabilities, explanations, round(elapsed_ms(), 3)
+
+
 @app.post("/predict", response_model=PredictResponse)
 @limiter.limit(f"{_RATE_LIMIT}/minute")
 async def predict(
@@ -303,21 +385,8 @@ async def predict(
     req: PredictRequest,
     _: None = Depends(_require_auth),
 ) -> PredictResponse:
-    clf = _get_model()
-    t0 = time.perf_counter()
-    try:
-        X = pd.DataFrame(req.instances)
-        preds = clf.predict(X).tolist()
-        proba = clf.predict_proba(X).tolist() if req.return_proba else None
-    except Exception as exc:
-        logger.exception("Prediction error")
-        raise HTTPException(status_code=400, detail="Invalid prediction request.") from exc
-    latency_ms = (time.perf_counter() - t0) * 1000
-    return PredictResponse(
-        predictions=preds,
-        probabilities=proba,
-        latency_ms=round(latency_ms, 3),
-    )
+    predictions, probabilities, _, latency_ms = _score_request(_get_model(), req, explain=False)
+    return PredictResponse(predictions=predictions, probabilities=probabilities, latency_ms=latency_ms)
 
 
 @app.post("/predict/explain", response_model=ExplainResponse)
@@ -327,27 +396,14 @@ async def predict_explain(
     req: PredictRequest,
     _: None = Depends(_require_auth),
 ) -> ExplainResponse:
-    clf = _get_model()
-    t0 = time.perf_counter()
-    try:
-        X = pd.DataFrame(req.instances)
-        preds = clf.predict(X).tolist()
-        proba = clf.predict_proba(X).tolist() if req.return_proba else None
-        matrix = clf.transform_patterns(X).tocsr()
-        labels = clf.get_hug_features()
-        explanations = [
-            {"patterns": [str(labels[j]) for j in matrix.getrow(i).nonzero()[1]]}
-            for i in range(len(preds))
-        ]
-    except Exception as exc:
-        logger.exception("Explain error")
-        raise HTTPException(status_code=400, detail="Invalid explanation request.") from exc
-    latency_ms = (time.perf_counter() - t0) * 1000
+    predictions, probabilities, explanations, latency_ms = _score_request(
+        _get_model(), req, explain=True
+    )
     return ExplainResponse(
-        predictions=preds,
-        probabilities=proba,
+        predictions=predictions,
+        probabilities=probabilities,
         explanations=explanations,
-        latency_ms=round(latency_ms, 3),
+        latency_ms=latency_ms,
     )
 
 
@@ -368,7 +424,7 @@ async def model_info(_: None = Depends(_require_auth)) -> dict[str, Any]:
 
 
 @app.get("/metrics", response_class=PlainTextResponse)
-async def metrics() -> PlainTextResponse:
+async def metrics(_: None = Depends(_require_auth)) -> PlainTextResponse:
     """Prometheus text-format metrics (if enabled)."""
     enabled = os.environ.get("HUGIML_PROMETHEUS_ENABLED", "true").lower() == "true"
     if not enabled:

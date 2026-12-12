@@ -1,10 +1,6 @@
 # Copyright 2026 Srikumar Krishnamoorthy
 #
-# Regression coverage for the v1.1.15 change areas from v1.1.14:
-#   (1) Interaction-relaxed mining and EU correlation
-#   (2) No-pattern constant-prior fallback
-#   (3) Benchmark runner configs for interpretable baseline models
-# Plus serialization round-trip and downstream interpretability API checks.
+# Interaction mining, constant-prior fallback, and benchmark configurations.
 
 from __future__ import annotations
 

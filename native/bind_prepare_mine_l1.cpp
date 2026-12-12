@@ -26,6 +26,22 @@ inline void validate_2d_shape(const py::array& arr, const char* name) {
         throw std::invalid_argument(std::string(name) + " has 0 rows");
 }
 
+void validate_encoded_labels(
+    const py::array_t<int64_t, py::array::c_style | py::array::forcecast>& y,
+    py::ssize_t rows,
+    py::ssize_t class_count
+) {
+    validate_1d_array(y, "y", rows);
+    if (class_count < 1 || class_count > rows)
+        throw std::invalid_argument("n_cls must be between 1 and the row count");
+    auto labels = y.unchecked<1>();
+    for (py::ssize_t row = 0; row < rows; ++row) {
+        const auto label = labels(row);
+        if (label < 0 || label >= class_count)
+            throw std::invalid_argument("y contains a label outside the encoded class range");
+    }
+}
+
 inline bool is_float32_array(const py::array& arr) {
     return py::dtype::of<float>().is(arr.dtype());
 }
@@ -132,6 +148,8 @@ void bind_prepare_mine_l1(py::module_& m)
            uint64_t adaptive_binning_sample_random_state)
         {
             validate_2d_shape(X_num, "X_num");
+            validate_encoded_labels(y, X_num.shape(0), n_cls);
+            validate_1d_array(is_cat, "is_cat", X_num.shape(1));
 
             std::vector<std::string> col_names_cpp;
             if (!col_names_py.is_none()) {
@@ -183,6 +201,9 @@ void bind_prepare_mine_l1(py::module_& m)
            int K, double G, double timeout_s, bool compute_original_scores)
         {
             validate_2d_shape(X_num, "X_num");
+            validate_encoded_labels(y, X_num.shape(0), X_num.shape(0));
+            validate_1d_array(is_cat, "is_cat", X_num.shape(1));
+            validate_1d_array(is_int, "is_int", X_num.shape(1));
             validate_mining_params(K, 1, G);   // L=1 always
 
             int n = static_cast<int>(X_num.shape(0));
@@ -205,6 +226,7 @@ void bind_prepare_mine_l1(py::module_& m)
             if (!is_precoded_py.is_none()) {
                 auto ipc = is_precoded_py.cast<
                     py::array_t<uint8_t, py::array::forcecast>>();
+                validate_1d_array(ipc, "is_precoded", p);
                 auto ipcb = ipc.unchecked<1>();
                 for (int j = 0; j < p; j++)
                     ipc_vec[j] = static_cast<bool>(ipcb(j));
@@ -269,6 +291,9 @@ void bind_prepare_mine_l1(py::module_& m)
            uint64_t adaptive_binning_sample_random_state)
         {
             validate_2d_shape(X_num, "X_num");
+            validate_encoded_labels(y, X_num.shape(0), X_num.shape(0));
+            validate_1d_array(is_cat, "is_cat", X_num.shape(1));
+            validate_1d_array(is_int, "is_int", X_num.shape(1));
             validate_mining_params(K, 1, G);
 
             int n = static_cast<int>(X_num.shape(0));
@@ -348,6 +373,8 @@ void bind_prepare_mine_l1(py::module_& m)
            int K, double G, double timeout_s, bool compute_original_scores)
         {
             validate_2d_shape(X_num, "X_num");
+            validate_encoded_labels(y, X_num.shape(0), X_num.shape(0));
+            validate_1d_array(is_int, "is_int", X_num.shape(1));
             validate_mining_params(K, 1, G);
 
             std::vector<std::string> col_names_cpp;

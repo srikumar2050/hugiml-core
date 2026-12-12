@@ -90,21 +90,11 @@ inline PairSearchResult raw_pair_root_search_core(
     const int64_t top_k = std::max<int64_t>(1, top_children_per_candidate);
     const size_t n_pairs = pairs.size();
 
-#ifdef _OPENMP
-    const int n_threads = omp_get_max_threads();
-#else
-    const int n_threads = 1;
-#endif
-    std::vector<std::vector<Result>> per_thread_results(static_cast<size_t>(n_threads));
+    // Each pair owns its result slot; merge in seeded pair order.
+    std::vector<std::vector<Result>> per_pair_results(n_pairs);
 
     #pragma omp parallel
     {
-#ifdef _OPENMP
-        const int tid = omp_get_thread_num();
-#else
-        const int tid = 0;
-#endif
-        std::vector<Result>& local_results = per_thread_results[static_cast<size_t>(tid)];
         std::vector<double> root_vals(n);
         std::vector<uint8_t> root_bit(n);
         std::vector<double> counts(8 * mu);
@@ -113,6 +103,7 @@ inline PairSearchResult raw_pair_root_search_core(
 
         #pragma omp for schedule(dynamic)
         for (long pi = 0; pi < static_cast<long>(n_pairs); ++pi) {
+            auto& local_results = per_pair_results[static_cast<size_t>(pi)];
             const size_t ra = pairs[static_cast<size_t>(pi)].first;
             const size_t rb = pairs[static_cast<size_t>(pi)].second;
             const int32_t col_a = raw_col_positions[ra];
@@ -216,11 +207,11 @@ inline PairSearchResult raw_pair_root_search_core(
 
     PairSearchResult out;
     size_t total = 0;
-    for (const auto& v : per_thread_results) total += v.size();
+    for (const auto& v : per_pair_results) total += v.size();
     out.a_idx.reserve(total); out.b_idx.reserve(total); out.op.reserve(total);
     out.threshold.reserve(total); out.grow_gain.reserve(total); out.is_binarized.reserve(total);
     out.child_positions.reserve(total); out.child_scores.reserve(total);
-    for (auto& v : per_thread_results) {
+    for (auto& v : per_pair_results) {
         for (auto& res : v) {
             out.a_idx.push_back(res.a);
             out.b_idx.push_back(res.b);

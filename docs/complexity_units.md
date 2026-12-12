@@ -71,3 +71,5 @@ folds. Fold sufficient statistics are pooled so each dataset row appears once
 in the dataset mean and confidence interval. Cross-dataset summaries give each
 dataset equal weight and compute a separate confidence interval across dataset
 means.
+
+For additive tree boosting, a leaf contributes when its effective score is finite and its absolute value exceeds `coefficient_tolerance` (default `1e-12`). The sklearn gradient-boosting reporter applies the learning rate to the tree value before testing the cutoff. Standalone decision trees and bagged forests report structural paths.

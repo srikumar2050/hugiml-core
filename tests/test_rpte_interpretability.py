@@ -565,13 +565,7 @@ def test_save_model_load_model_roundtrip_for_bare_rpte(tmp_path):
     assert np.allclose(p_before, p_after)
     assert clf2.rpte_rule_table() == table_before
 
-    # base_estimator itself (the unfitted hyperparameter template, not the
-    # fitted model_ Pipeline -- that's covered by the predictions/rule-table
-    # equality above) must also survive the round trip: this is what a
-    # refit (e.g. dashboard/runner.py's feature-pruning refit, which
-    # deliberately preserves base_estimator across a re-fit) or
-    # sklearn.base.clone() would read, and previously silently reverted to
-    # None (the built-in LR branch) after any load_model() call.
+    # Preserve the unfitted estimator template for cloning and refits.
     assert clf2.base_estimator is not None
     assert type(clf2.base_estimator).__name__ == type(clf.base_estimator).__name__
     assert clf2.base_estimator.get_params()["leaf_config"] == "3xD"

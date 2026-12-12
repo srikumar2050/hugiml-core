@@ -143,6 +143,17 @@ Basic use
    rule_table = rpte.unified_rule_table()
    rule_tree = rpte.unified_rule_tree()
 
+Split significance diagnostics
+------------------------------
+
+In bounded-lookahead fits, ``growth_summary()`` reports
+``significance_p_value`` for each accepted split when statistical acceptance
+is enabled. This is the raw probe-set likelihood-ratio p-value. The acceptance
+gate uses its own multiplicity-adjusted threshold. The reported value carries
+no tree-wide or ensemble-wide error guarantee because tree growth uses probe
+results to select splits and integrated HUGIML fits can learn the supervised
+representation before the grow/probe split.
+
 Binary and multiclass behavior
 ------------------------------
 

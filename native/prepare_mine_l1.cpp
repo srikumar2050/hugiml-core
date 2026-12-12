@@ -451,9 +451,8 @@ static L1FitResult prepare_and_mine_l1_cpp_impl(
     // The soft check is sized to categorical columns only,
     // so memory pressure falls back to the existing lookup path.
     int n_cat_total_l1 = 0;
-    {
-        auto icb_tmp = is_cat_arr.unchecked<1>();
-        for (int j = 0; j < p; j++) if (icb_tmp(j)) n_cat_total_l1++;
+    for (py::ssize_t j = 0; j < std::min<py::ssize_t>(p, icb.size()); ++j) {
+        if (icb(j)) ++n_cat_total_l1;
     }
     const bool enable_codes_cache_l1 = (n_cat_total_l1 == 0) ? false :
         native_memory_budget_allows(

@@ -7,9 +7,19 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sklearn.base import clone
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold, cross_val_score
+
+
+def _dashboard_cv(y, cv: int, scoring: str, random_state: int):
+    if scoring in {"roc_auc", "roc_auc_ovr", "roc_auc_ovr_weighted", "roc_auc_ovo", "roc_auc_ovo_weighted"}:
+        classes, counts = np.unique(y, return_counts=True)
+        if classes.size < 2 or counts.min() < 2:
+            raise ValueError("ROC AUC cross-validation requires at least two rows per class.")
+        cv = min(cv, int(counts.min()))
+        if scoring == "roc_auc" and classes.size > 2:
+            scoring = "roc_auc_ovr"
+    return StratifiedKFold(n_splits=cv, shuffle=True, random_state=random_state), scoring
 
 
 @dataclass
@@ -159,7 +169,7 @@ def fit_hugiml_config(
 
     try:
         model_for_cv = _make_classifier(**params)
-        folds = StratifiedKFold(n_splits=cv, shuffle=True, random_state=random_state)
+        folds, scoring = _dashboard_cv(y, cv, scoring, random_state)
         scores = cross_val_score(model_for_cv, X, y, cv=folds, scoring=scoring, error_score="raise")
         score = float(np.mean(scores))
         for i, s in enumerate(scores, start=1):
@@ -284,26 +294,6 @@ def _transform_downstream(model: Any, X: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def _fit_downstream_estimator_on_representation(Z: pd.DataFrame, y, cv: int, scoring: str, random_state: int):
-    """Fit a simple auditable downstream estimator on selected representation columns."""
-    estimator = LogisticRegression(max_iter=1000, solver="lbfgs")
-
-    score = None
-    rows = []
-    try:
-        folds = StratifiedKFold(n_splits=cv, shuffle=True, random_state=random_state)
-        scores = cross_val_score(estimator, Z, y, cv=folds, scoring=scoring)
-        score = float(np.mean(scores))
-        for i, s in enumerate(scores, start=1):
-            rows.append({"fold": i, "score": float(s)})
-    except Exception as exc:
-        rows = [{"status": "cv_failed", "message": repr(exc)}]
-
-    fitted = clone(estimator)
-    fitted.fit(Z, y)
-    return fitted, score, rows
-
-
 def fit_representation_pruned_downstream(
     base_model: Any,
     X: pd.DataFrame,
@@ -320,6 +310,9 @@ def fit_representation_pruned_downstream(
     refit on the HUGIML source matrix would discard the fitted leaf block. The
     RPTE final LR may also contain direct source terms, but those terms
     cannot be isolated with this generic source-matrix refit.
+
+    Validation requires data independent of fitting the representation and
+    choosing the terms to remove. No CV score is computed from this matrix.
     """
     representation = _rpte_final_representation(base_model)
     if representation in {"rpte_leaf_rules", "rpte_leaves_plus_direct_terms"}:
@@ -358,19 +351,13 @@ def fit_representation_pruned_downstream(
         raise ValueError("Representation pruning removed all downstream columns; keep at least one column.")
 
     Z_pruned = Z.loc[:, keep_cols].copy()
-    estimator, score, rows = _fit_downstream_estimator_on_representation(
-        Z_pruned,
-        y,
-        cv=cv,
-        scoring=scoring,
-        random_state=random_state,
-    )
+    estimator = LogisticRegression(max_iter=1000, solver="lbfgs").fit(Z_pruned, y)
     return (
         PrunedRepresentationResult(
             label=f"{family} representation-pruned downstream",
             estimator=estimator,
-            score=score,
-            rows=rows,
+            score=None,
+            rows=[],
             kept_columns=keep_cols,
             removed_columns=matched,
             family=family,

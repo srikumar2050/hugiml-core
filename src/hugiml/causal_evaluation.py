@@ -17,7 +17,7 @@ from sklearn.model_selection import StratifiedKFold, train_test_split
 
 from hugiml import HUGIMLClassifier
 from hugiml.causal import CausalHUGClassifier as T_HUGClassifier
-from hugiml.causal import summarize_cross_fitted_effects
+from hugiml.causal import _binary_labels, summarize_cross_fitted_effects
 from hugiml.causal_baselines import (
     build_baseline_pipeline,
     clip_probabilities,
@@ -289,11 +289,8 @@ def fit_analysis(
     frame = df.loc[valid, [*cov, treatment, outcome]].copy().reset_index(drop=True)
     if len(frame) < 100:
         raise ValueError("At least 100 complete treatment/outcome rows are required.")
-    try:
-        t = pd.to_numeric(frame[treatment], errors="raise").astype(int).to_numpy()
-        y = pd.to_numeric(frame[outcome], errors="raise").astype(int).to_numpy()
-    except Exception as exc:
-        raise ValueError("Treatment and outcome must be binary and encoded 0/1.") from exc
+    t = _binary_labels(frame[treatment], "Treatment")
+    y = _binary_labels(frame[outcome], "Outcome")
     if set(np.unique(t)) != {0, 1}:
         raise ValueError("Treatment must contain both 0 and 1 groups.")
     if set(np.unique(y)) != {0, 1}:
@@ -389,10 +386,10 @@ def comparison_frame(
     for name, result in analysis["results"].items():
         row = {
             "Model": name,
-            "ATE": float(np.mean(result.tau)),
-            "Mean P(Y|do(T=0))": float(np.mean(result.p0)),
-            "Mean P(Y|do(T=1))": float(np.mean(result.p1)),
-            "CATE SD": float(np.std(result.tau)),
+            "ATE": float(np.mean(result.tau[test_idx])),
+            "Mean P(Y|do(T=0))": float(np.mean(result.p0[test_idx])),
+            "Mean P(Y|do(T=1))": float(np.mean(result.p1[test_idx])),
+            "CATE SD": float(np.std(result.tau[test_idx])),
             "Held-out AUC": result.test_metrics.get("auc", math.nan),
             "Held-out Brier": result.test_metrics.get("brier", math.nan),
             "Fit seconds": result.fit_seconds,

@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import webbrowser
+from ipaddress import ip_address
 from pathlib import Path
 
 
@@ -23,13 +24,25 @@ def _parse_args():
         default="dash",
         help="'dash' (default) or 'light' (Streamlit)",
     )
-    parser.add_argument("--port", type=int, default=8050)
+    parser.add_argument("--port", type=int)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--debug", action="store_true", default=False)
     parser.add_argument("--no-open", action="store_true", default=False)
     parser.add_argument("--cv", type=int, default=3)
     parser.add_argument("--random-state", type=int, default=2026)
     args, remaining = parser.parse_known_args()
+    if os.environ.get("HUGIML_UI", "").strip().lower() in {"streamlit", "light"}:
+        args.ui = "light"
+    if args.ui == "dash":
+        if args.port is None:
+            args.port = 8050
+        if args.debug and args.host.lower() != "localhost":
+            try:
+                loopback = ip_address(args.host).is_loopback
+            except ValueError:
+                loopback = False
+            if not loopback:
+                parser.error("Dash debug mode requires a loopback host.")
     args._remaining = remaining
     return args
 
@@ -61,8 +74,6 @@ def _open_browser_when_ready(host: str, port: int, url: str) -> None:
 
 def main():
     args = _parse_args()
-    if os.environ.get("HUGIML_UI", "").strip().lower() in {"streamlit", "light"}:
-        args.ui = "light"
 
     if args.ui == "light":
         from streamlit.web import cli
@@ -73,9 +84,14 @@ def main():
             f"--random-state={args.random_state}",
             *args._remaining,
         ]
-        sys.argv = ["streamlit", "run", app_path]
-        if dashboard_args:
-            sys.argv += ["--", *dashboard_args]
+        sys.argv = ["streamlit", "run", app_path, "--server.address", args.host]
+        if args.port is not None:
+            sys.argv.extend(["--server.port", str(args.port)])
+        if args.no_open:
+            sys.argv.extend(["--server.headless", "true"])
+        if args.debug:
+            sys.argv.extend(["--logger.level", "debug"])
+        sys.argv.extend(["--", *dashboard_args])
         cli.main()
         return
 

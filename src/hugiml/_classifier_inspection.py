@@ -395,6 +395,8 @@ class _InspectionMixin:
             When the downstream estimator and its fitted one-vs-rest
             estimators do not expose linear coefficients.
         """
+        if getattr(self, "_pruning_requires_refit_", False):
+            raise RuntimeError("Refit the downstream model after removing patterns.")
         check_is_fitted(self)
         if self._is_constant_prior_fallback_active():
             return pd.DataFrame(

@@ -438,7 +438,7 @@ def _render_standard_pruning_analysis(ctx: dict, *args, **kwargs) -> None:
             pattern = max(0, pattern - len(removed))
         elif stored_family == "Augmented features":
             augmented = max(0, augmented - len(removed))
-        score = getattr(result, "score", None)
+        score = None
         label = f"{stored_family} representation-pruned downstream"
 
     pruned_row = _result_summary_row(
@@ -462,7 +462,9 @@ def _render_standard_pruning_analysis(ctx: dict, *args, **kwargs) -> None:
     ]
 
     st.markdown("#### Pruning comparison")
-    if "cv_score" in df.columns and df["cv_score"].notna().sum() >= 1:
+    if stored_family != "Original features":
+        st.info("Evaluating this refit requires a holdout independent of fitting the representation and selecting terms.")
+    elif df["cv_score"].notna().all():
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as _plt

@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import webbrowser
+from ipaddress import ip_address
 from pathlib import Path
 
 
@@ -66,6 +67,14 @@ def launch(
             sys.argv.extend(["--server.headless", "true"])
         cli.main()
         return 0
+
+    if debug and host.lower() != "localhost":
+        try:
+            loopback = ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            raise ValueError("Dash debug mode requires a loopback host.")
 
     from .dash_app import create_app
 

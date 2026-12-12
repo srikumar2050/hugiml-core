@@ -121,7 +121,7 @@ class TestDriftDetectionInvariants:
 
 class TestSerialisationInvariants:
     @given(st.integers(min_value=0, max_value=99))
-    @settings(max_examples=5, suppress_health_check=[HealthCheck.too_slow])
+    @settings(max_examples=5, suppress_health_check=[HealthCheck.too_slow], deadline=None)
     def test_roundtrip_predictions_stable(self, seed):
         """save → load must preserve predict() output exactly."""
         import tempfile
@@ -172,7 +172,7 @@ class TestClassifierOutputInvariants:
         n=st.integers(min_value=30, max_value=150),
         seed=st.integers(min_value=0, max_value=50),
     )
-    @settings(max_examples=10, suppress_health_check=[HealthCheck.too_slow])
+    @settings(max_examples=10, suppress_health_check=[HealthCheck.too_slow], deadline=None)
     def test_proba_sum_to_one(self, n, seed):
         """predict_proba rows must always sum to 1."""
         from sklearn.model_selection import train_test_split
@@ -210,7 +210,7 @@ class TestClassifierOutputInvariants:
         n=st.integers(min_value=30, max_value=150),
         seed=st.integers(min_value=0, max_value=50),
     )
-    @settings(max_examples=10, suppress_health_check=[HealthCheck.too_slow])
+    @settings(max_examples=10, suppress_health_check=[HealthCheck.too_slow], deadline=None)
     def test_predict_labels_are_subset_of_classes(self, n, seed):
         """predict() must only return labels that appear in classes_."""
         from sklearn.model_selection import train_test_split

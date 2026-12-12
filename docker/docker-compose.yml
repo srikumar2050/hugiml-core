@@ -56,7 +56,14 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    secrets:
+      - hugiml_prometheus_token
     depends_on:
       - hugiml-server
     profiles:
       - monitoring
+
+secrets:
+  # This file contains one token from HUGIML_API_KEYS.
+  hugiml_prometheus_token:
+    file: ${HUGIML_PROMETHEUS_TOKEN_FILE:-./prometheus.token}

@@ -161,7 +161,7 @@ def render_result(ctx, result, family, removed):
             pattern = max(0, pattern - len(removed))
         elif family == "Augmented features":
             augmented = max(0, augmented - len(removed))
-        score = getattr(result, "score", None)
+        score = None
         label = f"{family} downstream refit"
 
     pruned_row = _result_summary_row(
@@ -181,11 +181,13 @@ def render_result(ctx, result, family, removed):
         ]
 
     chart = []
-    if frame["cv_score"].notna().sum() >= 1:
+    if family != "Original features":
+        chart.append(info("Evaluating this refit requires a holdout independent of fitting the representation and selecting terms."))
+    elif frame["cv_score"].notna().all():
         chart.append(
             dcc.Graph(
                 figure=bar_h(
-                    frame["cv_score"].fillna(0).tolist(),
+                    frame["cv_score"].tolist(),
                     frame["run"].tolist(),
                     title="CV ROC-AUC — current vs reduced representation",
                     color=["#AFA9EC", "#534AB7"],

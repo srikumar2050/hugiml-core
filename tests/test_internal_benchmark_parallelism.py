@@ -193,7 +193,8 @@ def test_outer_parallel_metrics_and_partial_resume(tmp_path, model):
         parallel = benchmark_dashboard.run_pair(
             **kwargs, n_jobs=2, outer_jobs=2, fold_checkpoint_dir=tmp_path,
         )
-        assert serial["status"] == parallel["status"] == "ok"
+        assert serial["status"] == "ok", serial.get("last_error")
+        assert parallel["status"] == "ok", parallel.get("last_error")
         for metric in ("roc_auc", "accuracy", "balanced_accuracy", "f1", "brier",
                        "avg_precision", "complexity_model_inspection_units"):
             assert parallel[metric] == pytest.approx(serial[metric], abs=1e-10)

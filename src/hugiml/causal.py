@@ -70,6 +70,22 @@ def _repeat_interval(values: np.ndarray) -> tuple[float, float, float, float]:
     return mean, mean - half_width, mean + half_width, sd
 
 
+def _binary_labels(values: Any, name: str) -> np.ndarray:
+    message = f"{name} must be binary and encoded as 0/1."
+    try:
+        labels = np.asarray(pd.to_numeric(values, errors="raise"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(message) from exc
+    if (
+        labels.ndim != 1
+        or np.iscomplexobj(labels)
+        or pd.isna(labels).any()
+        or not np.isin(labels, [0, 1]).all()
+    ):
+        raise ValueError(message)
+    return labels.astype(int)
+
+
 def summarize_cross_fitted_effects(
     y: Sequence[int] | np.ndarray,
     treatment: Sequence[int] | np.ndarray,
@@ -84,8 +100,8 @@ def summarize_cross_fitted_effects(
     Prediction and propensity arrays have shape ``(n_repeats, n_rows)``.
     Confidence intervals measure variation across complete cross-fitting runs.
     """
-    y_arr = np.asarray(y, dtype=float)
-    t_arr = np.asarray(treatment, dtype=int)
+    y_arr = _binary_labels(y, "Outcome")
+    t_arr = _binary_labels(treatment, "Treatment")
     e = np.asarray(propensity, dtype=float)
     if y_arr.ndim != 1 or len(y_arr) == 0 or len(t_arr) != len(y_arr):
         raise ValueError(
@@ -394,12 +410,10 @@ class CausalHUGClassifier:
             raise TypeError("CausalHUGClassifier.fit requires a pandas DataFrame.")
         if self.treatment not in X.columns:
             raise ValueError(f"Treatment column {self.treatment!r} is not present in X.")
-        y_arr = np.asarray(y, dtype=int)
+        y_arr = _binary_labels(y, "Outcome")
         if len(y_arr) != len(X):
             raise ValueError("X and y have different row counts.")
-        t = np.asarray(X[self.treatment], dtype=int)
-        if set(np.unique(t)) - {0, 1}:
-            raise ValueError("Treatment must be binary and encoded as 0/1.")
+        t = _binary_labels(X[self.treatment], "Treatment")
         if np.unique(t).size < 2:
             raise ValueError("Both treatment arms are required.")
         if np.unique(y_arr).size < 2:

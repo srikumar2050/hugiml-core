@@ -59,6 +59,21 @@ def _hugiml_candidate_warning_scope(suppress_expected: bool):
         yield
 
 
+def _validate_auc_split(y_train, y_val, scoring, *, split="Validation split"):
+    if str(scoring).lower() not in {"roc_auc", "auc"}:
+        return
+    expected = np.unique(y_train)
+    observed = np.unique(y_val)
+    missing = np.setdiff1d(expected, observed)
+    if expected.size < 2 or not np.array_equal(expected, observed):
+        raise HUGIMLValidationError(
+            f"{split} cannot compute ROC AUC: training classes={expected.tolist()}, "
+            f"validation classes={observed.tolist()}, missing validation classes="
+            f"{missing.tolist()}. Use class-complete splits (fewer folds if appropriate) "
+            "or choose another scoring metric."
+        )
+
+
 def _hugiml_auc_score_for_fast_grid(y_true: Any, proba: np.ndarray, classes: np.ndarray) -> float:
     """Internal validation AUC scorer used by fast_grid_tune()."""
     from sklearn.metrics import roc_auc_score
@@ -66,9 +81,10 @@ def _hugiml_auc_score_for_fast_grid(y_true: Any, proba: np.ndarray, classes: np.
     y_arr = np.asarray(y_true)
     if proba.ndim != 2:
         raise HUGIMLValidationError("predict_proba must return a 2D array.")
+    _validate_auc_split(classes, y_arr, "roc_auc")
     if proba.shape[1] == 2:
         return float(roc_auc_score(y_arr, proba[:, 1]))
-    return float(roc_auc_score(y_arr, proba, multi_class="ovr", average="macro"))
+    return float(roc_auc_score(y_arr, proba, labels=classes, multi_class="ovr", average="macro"))
 
 
 def _hugiml_expand_grid_for_fast_tune(
@@ -993,6 +1009,7 @@ def _hugiml_fast_grid_tune(
         )
     y_train_arr = cls._safe_cast_y(y_train)
     y_val_arr = np.asarray(y_val)
+    _validate_auc_split(y_train_arr, y_val_arr, scoring)
     X_train_original = cls(**params0)._copy_input_for_downstream(X_train)
 
     disable_prep_cache = os.environ.get("HUGIML_FAST_TUNE_DISABLE_PREP_CACHE", "0") == "1"
@@ -1257,9 +1274,12 @@ def _hugiml_fast_grid_tune(
                     downstream_fit_reused = True
                     equivalent_downstream_fit_reuses += 1
             t_score = time.perf_counter()
-            score = _hugiml_score_prepared_downstream(
-                model, validation_downstream, y_val_arr, scoring
-            )
+            if model._is_constant_prior_fallback_active():
+                score = _hugiml_score_model_for_tune(model, X_val, y_val_arr, scoring)
+            else:
+                score = _hugiml_score_prepared_downstream(
+                    model, validation_downstream, y_val_arr, scoring
+                )
             downstream_score_seconds += time.perf_counter() - t_score
             if np.isfinite(score) and score > best_score:
                 best_score = float(score)
@@ -1555,7 +1575,9 @@ def _hugiml_standard_grid_tune_one_split(
             }
         )
     if best_model is None or best_params is None:
-        raise HUGIMLValidationError("All tune candidates failed on a validation split.")
+        errors = [row["error"] for row in rows if row["error"]]
+        detail = errors[-1] if errors else "No candidate returned a finite score."
+        raise HUGIMLValidationError(f"All tune candidates failed on a validation split. {detail}")
     return {
         "best_model": best_model,
         "best_params": best_params,
@@ -1597,7 +1619,8 @@ def _hugiml_tune(
         Full training data.
     cv : int or splitter, default=5
         Number of stratified folds, or any sklearn-compatible splitter with
-        split(X, y). Integer cv uses StratifiedKFold.
+        split(X, y). For ROC AUC, integer cv uses StratifiedKFold and
+        reduces the fold count if necessary to include every class.
     scoring : {'roc_auc', 'neg_log_loss', 'accuracy', 'balanced_accuracy', 'f1', 'f1_macro', 'f1_weighted'}
         Validation metric. 'roc_auc' supports binary and multiclass OVR macro AUC.
     param_grid : dict or None
@@ -1695,8 +1718,23 @@ def _hugiml_tune(
     elif isinstance(cv, int):
         if cv < 2:
             raise HUGIMLParamError("cv must be >= 2 when provided as an integer.")
+        n_splits = int(cv)
+        if str(scoring).lower() in {"roc_auc", "auc"}:
+            classes, counts = np.unique(y_arr, return_counts=True)
+            if len(classes) < 2 or int(counts.min()) < 2:
+                raise HUGIMLValidationError(
+                    "Stratified ROC AUC tuning needs at least two classes and two rows "
+                    f"per class. Class counts: {dict(zip(classes.tolist(), counts.tolist()))}."
+                )
+            if int(counts.min()) < n_splits:
+                n_splits = int(counts.min())
+                warnings.warn(
+                    f"Reducing cv from {cv} to {n_splits} so each ROC AUC fold contains every class.",
+                    HUGIMLWarning,
+                    stacklevel=2,
+                )
         splitter = StratifiedKFold(
-            n_splits=int(cv), shuffle=bool(shuffle), random_state=random_state
+            n_splits=n_splits, shuffle=bool(shuffle), random_state=random_state if shuffle else None
         )
         splits = [
             (np.asarray(tr, dtype=np.int64), np.asarray(va, dtype=np.int64))
@@ -1709,6 +1747,10 @@ def _hugiml_tune(
         ]
     if not splits:
         raise HUGIMLParamError("cv produced no splits.")
+    if str(scoring).lower() in {"roc_auc", "auc"}:
+        for fold_idx, (train_idx, val_idx) in enumerate(splits):
+            _validate_auc_split(y_arr, y_arr[train_idx], scoring, split=f"Fold {fold_idx + 1} train")
+            _validate_auc_split(y_arr, y_arr[val_idx], scoring, split=f"Fold {fold_idx + 1} validation")
     if int(cv_n_jobs) == 0 or int(cv_n_jobs) < -1:
         raise HUGIMLParamError("cv_n_jobs must be -1 or a positive integer.")
     fold_n_jobs = int(cv_n_jobs)

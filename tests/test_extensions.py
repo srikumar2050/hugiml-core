@@ -222,10 +222,14 @@ class TestPruning:
 
         clf, *_ = fitted_clf
         editor = PatternEditor(clf)
-        before = editor.diff()["n_original"]
-        editor.remove_low_support(min_support=0.5, reason="low support")
-        # High threshold should remove many patterns
-        assert editor.diff()["n_current"] < before
+        training_patterns = clf.x_train_hup_
+        supports = np.asarray(training_patterns.sum(axis=0)).ravel() / training_patterns.shape[0]
+        min_support = (supports.min() + supports.max()) / 2
+        expected = np.count_nonzero(supports >= min_support)
+        assert 0 < expected < len(supports)
+
+        editor.remove_low_support(min_support=min_support, reason="low support")
+        assert editor.diff()["n_current"] == expected
 
     def test_refit_and_predict(self, fitted_clf):
         from hugiml.pruning import PatternEditor
@@ -868,14 +872,16 @@ class TestBenchmarkRunner:
 
         assert callable(main)
 
-    def test_unknown_dataset_handled(self, capsys):
-        """Unknown dataset name should not crash the whole run."""
+    def test_unknown_dataset_handled(self, monkeypatch, capsys):
+        import sys
 
         from hugiml.benchmarks.runner import main
 
-        with pytest.raises(SystemExit):
-            # argparse exits on bad args, that's fine
+        monkeypatch.setattr(sys, "argv", ["hugiml-benchmark", "--datasets", "unknown-test-dataset"])
+        with pytest.raises(SystemExit) as exc:
             main()
+        assert exc.value.code == 2
+        assert "invalid choice" in capsys.readouterr().err
 
 
 # =============================================================================

@@ -1,4 +1,4 @@
-FROM python:3.12-slim AS builder
+FROM python:3.12-slim-trixie AS builder
 ENV PIP_NO_CACHE_DIR=1 HUGIML_BUILD_JOBS=1
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential libgomp1 && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
@@ -8,9 +8,12 @@ COPY native ./native
 COPY THIRD_PARTY_LICENSES ./THIRD_PARTY_LICENSES
 RUN pip wheel --no-deps . --wheel-dir /wheels
 
-FROM python:3.12-slim
+FROM python:3.12-slim-trixie
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 MPLBACKEND=Agg MPLCONFIGDIR=/tmp/matplotlib
-RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        libc-bin libc6 libssl3t64 openssl openssl-provider-legacy libzstd1 \
+    && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /wheels /wheels
 COPY deployment/public-dashboard/requirements.txt ./requirements.txt

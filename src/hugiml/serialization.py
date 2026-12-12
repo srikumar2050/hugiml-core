@@ -47,6 +47,7 @@ Authentication
 Set ``HUGIML_MODEL_HMAC_KEY`` (hex-encoded, 32+ bytes) before saving or
 loading.  Files saved without a key have an all-zero ``hmac.sig`` and can
 still be loaded unless ``HUGIML_REQUIRE_MODEL_HMAC=true`` is set.
+Signed files always require the verification key.
 
 Backward compatibility (v1/v2)
 -------------------------------
@@ -57,6 +58,7 @@ sklearn globals.  v1/v2 writing is not supported.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import io
@@ -64,9 +66,12 @@ import json
 import logging
 import math
 import os
+import stat
 import struct
+import tempfile
 import time
 import zipfile
+import zlib
 from typing import Any
 
 import numpy as np
@@ -857,7 +862,9 @@ def _serialize_one_vs_rest(
     }
 
 
-def _deserialize_one_vs_rest(config: dict[str, Any], arrays: dict[str, np.ndarray]) -> Any:
+def _deserialize_one_vs_rest(
+    config: dict[str, Any], arrays: dict[str, np.ndarray], *, allow_pickle: bool = True
+) -> Any:
     from sklearn.multiclass import OneVsRestClassifier
     from sklearn.preprocessing import LabelBinarizer
 
@@ -878,7 +885,7 @@ def _deserialize_one_vs_rest(config: dict[str, Any], arrays: dict[str, np.ndarra
     label_binarizer.__dict__.update(label_state)
     est.label_binarizer_ = label_binarizer
     est.estimators_ = [
-        _deserialize_estimator(item, arrays) for item in config.get("estimators", [])
+        _deserialize_estimator(item, arrays, allow_pickle=allow_pickle) for item in config.get("estimators", [])
     ]
     return est
 
@@ -911,7 +918,9 @@ def _serialize_pipeline_into(
     return {"class": "sklearn.pipeline.Pipeline", "steps": steps_config}
 
 
-def _deserialize_pipeline(config: dict, arrays: dict[str, np.ndarray]) -> Any:
+def _deserialize_pipeline(
+    config: dict, arrays: dict[str, np.ndarray], *, allow_pickle: bool = True
+) -> Any:
     from sklearn.pipeline import Pipeline
 
     steps = []
@@ -931,8 +940,10 @@ def _deserialize_pipeline(config: dict, arrays: dict[str, np.ndarray]) -> Any:
                 "sklearn.pipeline.Pipeline",
             }
         ):
-            step_est = _deserialize_estimator(est_cfg, arrays)
+            step_est = _deserialize_estimator(est_cfg, arrays, allow_pickle=allow_pickle)
         elif est_cfg.get("_pickle_fallback"):
+            if not allow_pickle:
+                raise HUGIMLSerializationError("Pickle-based model restoration is disabled.")
             # Legacy pipeline archives stored the payload under the step-name
             # prefix without recording that key in estimator.json.
             payload = arrays[f"{name}__pickle_payload"].tobytes()
@@ -943,7 +954,7 @@ def _deserialize_pipeline(config: dict, arrays: dict[str, np.ndarray]) -> Any:
                 for key, value in arrays.items()
                 if key.startswith(f"{name}__")
             }
-            step_est = _deserialize_estimator(est_cfg, step_arrays)
+            step_est = _deserialize_estimator(est_cfg, step_arrays, allow_pickle=allow_pickle)
         steps.append((name, step_est))
     return Pipeline(steps)
 
@@ -953,6 +964,7 @@ def _serialize_estimator_into(
     arrays: dict[str, np.ndarray],
     prefix: str,
 ) -> dict[str, Any]:
+    from sklearn.calibration import CalibratedClassifierCV
     from sklearn.linear_model import LogisticRegression, SGDClassifier
     from sklearn.multiclass import OneVsRestClassifier
     from sklearn.pipeline import Pipeline
@@ -961,6 +973,10 @@ def _serialize_estimator_into(
         LeafWiseBoundedLookaheadRPTEFeatureLR,
     )
 
+    if isinstance(est, CalibratedClassifierCV):
+        raise HUGIMLSerializationError(
+            "Saving calibrated downstream estimators is not supported by the model format."
+        )
     if isinstance(est, LogisticRegression):
         config, local_arrays = _serialize_logreg(est)
         for key, value in local_arrays.items():
@@ -1007,8 +1023,12 @@ def _serialize_estimator(est: Any) -> tuple[dict[str, Any], dict[str, np.ndarray
     return config, arrays
 
 
-def _deserialize_estimator(config: dict, arrays: dict[str, np.ndarray]) -> Any:
+def _deserialize_estimator(
+    config: dict, arrays: dict[str, np.ndarray], *, allow_pickle: bool = True
+) -> Any:
     if config.get("_pickle_fallback"):
+        if not allow_pickle:
+            raise HUGIMLSerializationError("Pickle-based model restoration is disabled.")
         key = config.get("pickle_array_key", "pickle_payload")
         return _safe_unpickle(arrays[key].tobytes())
     cls_name = config.get("class", "")
@@ -1019,9 +1039,9 @@ def _deserialize_estimator(config: dict, arrays: dict[str, np.ndarray]) -> Any:
         prefix = config.get("array_prefix", "")
         return _deserialize_sgd_classifier(config, _prefixed_arrays(arrays, prefix))
     if cls_name == "sklearn.pipeline.Pipeline":
-        return _deserialize_pipeline(config, arrays)
+        return _deserialize_pipeline(config, arrays, allow_pickle=allow_pickle)
     if cls_name == "sklearn.multiclass.OneVsRestClassifier":
-        return _deserialize_one_vs_rest(config, arrays)
+        return _deserialize_one_vs_rest(config, arrays, allow_pickle=allow_pickle)
     if cls_name == (
         "hugiml.rpte_bounded_lookahead_leafwise."
         "LeafWiseBoundedLookaheadRPTEFeatureLR"
@@ -1145,6 +1165,8 @@ def save_model(clf: Any, path: str | os.PathLike) -> None:
         When the model is unfitted, a component cannot be serialized, or the
         write fails.
     """
+    if getattr(clf, "_pruning_requires_refit_", False):
+        raise HUGIMLSerializationError("Refit the downstream model before saving pruned patterns.")
     if not hasattr(clf, "patterns_"):
         raise HUGIMLSerializationError("Cannot save an unfitted model.  Call fit() first.")
 
@@ -1459,9 +1481,17 @@ def save_model(clf: Any, path: str | os.PathLike) -> None:
 
     # ── 3. Write ZIP ──────────────────────────────────────────────────────────
     try:
-        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for name, content in members.items():
-                zf.writestr(name, content)
+        parent = os.path.dirname(os.path.abspath(path))
+        with tempfile.TemporaryDirectory(dir=parent) as staging:
+            replacement = os.path.join(staging, "model.hugiml")
+            with zipfile.ZipFile(replacement, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for name, content in members.items():
+                    zf.writestr(name, content)
+            try:
+                os.chmod(replacement, stat.S_IMODE(os.stat(path).st_mode))
+            except FileNotFoundError:
+                pass
+            os.replace(replacement, path)
     except OSError as exc:
         raise HUGIMLSerializationError(f"Failed to write model to {path}: {exc}") from exc
 
@@ -1471,6 +1501,9 @@ def save_model(clf: Any, path: str | os.PathLike) -> None:
 def load_model(
     path: str | os.PathLike,
     expected_type: type | None = None,
+    *,
+    require_hmac: bool | None = None,
+    allow_pickle: bool = True,
 ) -> Any:
     """Load a classifier from a file saved by :func:`save_model`.
 
@@ -1482,6 +1515,10 @@ def load_model(
     ----------
     path : str or Path
     expected_type : type, optional
+    require_hmac : bool, optional
+        Require an authenticated artifact. Defaults to the environment policy.
+    allow_pickle : bool, default=True
+        Permit restricted-pickle restoration for legacy models and estimators.
 
     Returns
     -------
@@ -1501,12 +1538,20 @@ def load_model(
     except OSError as exc:
         raise HUGIMLSerializationError(f"Failed to open model file {path}: {exc}") from exc
 
+    if require_hmac is None:
+        require_hmac = _require_hmac()
+    if require_hmac and _get_hmac_key() is None:
+        raise HUGIMLSerializationError(
+            "HUGIML_REQUIRE_MODEL_HMAC policy requires HUGIML_MODEL_HMAC_KEY."
+        )
     if magic_probe == _LEGACY_MAGIC:
+        if not allow_pickle:
+            raise HUGIMLSerializationError("Pickle-based model restoration is disabled.")
         logger.debug("Detected legacy v1/v2 pickle format for %s", path)
-        clf = _load_legacy(path)
+        clf = _load_legacy(path, require_hmac=require_hmac)
     elif magic_probe[:2] == b"PK":
         logger.debug("Detected v3 ZIP format for %s", path)
-        clf = _load_v3(path)
+        clf = _load_v3(path, require_hmac=require_hmac, allow_pickle=allow_pickle)
     else:
         raise HUGIMLSerializationError(
             f"{path} is not a recognised HUG-IML model file "
@@ -1546,17 +1591,43 @@ def _check_archive(zf: zipfile.ZipFile, limit: int) -> None:
         raise HUGIMLSerializationError("Model archive has too many or duplicate members.")
     if any(info.flag_bits & 1 for info in infos):
         raise HUGIMLSerializationError("Encrypted model members are not supported.")
+    if any(info.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED} for info in infos):
+        raise HUGIMLSerializationError("Unsupported model archive compression method.")
     if sum(info.file_size for info in infos) > limit:
         raise HUGIMLSerializationError("Expanded model exceeds HUGIML_MODEL_MAX_BYTES.")
 
 
-def _load_v3(path: str | os.PathLike) -> Any:
+def _read_archive_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, remaining: int) -> bytes:
+    """Read one supported member within the remaining expansion budget."""
+    output = io.BytesIO()
+    read_info = copy.copy(info)
+    # ZipExtFile normally stops at the declared size. Use the budget instead
+    # so the actual output can be checked against both limits.
+    read_info.file_size = 1 << 64
+    with archive.open(read_info) as member:
+        while chunk := member.read(min(1024 * 1024, remaining - output.tell() + 1)):
+            if len(chunk) > remaining - output.tell():
+                raise HUGIMLSerializationError("Expanded model exceeds HUGIML_MODEL_MAX_BYTES.")
+            output.write(chunk)
+    if output.tell() != info.file_size:
+        raise HUGIMLSerializationError("Model member does not match its declared byte length.")
+    return output.getvalue()
+
+
+def _load_v3(
+    path: str | os.PathLike, *, require_hmac: bool | None = None, allow_pickle: bool = True
+) -> Any:
     """Deserialize a v3 ZIP model archive."""
     try:
         with zipfile.ZipFile(path, "r") as zf:
-            _check_archive(zf, _model_byte_limit())
-            members: dict[str, bytes] = {name: zf.read(name) for name in zf.namelist()}
-    except (zipfile.BadZipFile, KeyError, OSError) as exc:
+            remaining = _model_byte_limit()
+            _check_archive(zf, remaining)
+            members: dict[str, bytes] = {}
+            for info in zf.infolist():
+                content = _read_archive_member(zf, info, remaining)
+                remaining -= len(content)
+                members[info.filename] = content
+    except (zipfile.BadZipFile, KeyError, OSError, zlib.error) as exc:
         raise HUGIMLSerializationError(f"Failed to read ZIP archive {path}: {exc}") from exc
 
     required = {
@@ -1577,14 +1648,6 @@ def _load_v3(path: str | os.PathLike) -> Any:
             f"Model archive {path} is incomplete; missing members: {sorted(missing)}"
         )
 
-    manifest = json.loads(members["manifest.json"])
-    schema_ver = manifest.get("schema_version", manifest.get("format_version", 0))
-    if schema_ver < MIN_SCHEMA_VERSION:
-        raise HUGIMLVersionError(
-            f"Model schema version {schema_ver} is too old.  "
-            f"Minimum supported: {MIN_SCHEMA_VERSION}.  Re-fit the model."
-        )
-
     # Authenticate
     stored_sig = members["hmac.sig"].decode().strip()
     key = _get_hmac_key()
@@ -1595,28 +1658,38 @@ def _load_v3(path: str | os.PathLike) -> Any:
                 "The file may have been tampered with or was saved with a different key."
             )
         logger.debug("HMAC verification passed for %s", path)
-    elif _require_hmac():
+    elif (_require_hmac() if require_hmac is None else require_hmac):
         raise HUGIMLSerializationError(
             "HUGIML_REQUIRE_MODEL_HMAC is enabled but HUGIML_MODEL_HMAC_KEY is not "
             "configured.  Configure the key before loading production model files."
         )
     elif stored_sig != "0" * 64:
-        logger.warning(
-            "Model file %s contains an HMAC signature but HUGIML_MODEL_HMAC_KEY "
-            "is not set; skipping authentication.  Configure the key to enable verification.",
-            path,
+        raise HUGIMLSerializationError(
+            f"Model file {path} is signed. Configure HUGIML_MODEL_HMAC_KEY to verify it."
+        )
+
+    manifest = json.loads(members["manifest.json"])
+    schema_ver = manifest.get("schema_version", manifest.get("format_version", 0))
+    if schema_ver < MIN_SCHEMA_VERSION:
+        raise HUGIMLVersionError(
+            f"Model schema version {schema_ver} is too old.  "
+            f"Minimum supported: {MIN_SCHEMA_VERSION}.  Re-fit the model."
         )
 
     remaining = _model_byte_limit()
 
     def _load_npz(name: str) -> dict[str, np.ndarray]:
         nonlocal remaining
-        buf = io.BytesIO(members[name])
-        with zipfile.ZipFile(buf) as nested:
-            _check_archive(nested, remaining)
-            remaining -= sum(info.file_size for info in nested.infolist())
-            for info in nested.infolist():
-                with nested.open(info) as member:
+        arrays: dict[str, np.ndarray] = {}
+        try:
+            with zipfile.ZipFile(io.BytesIO(members[name])) as nested:
+                _check_archive(nested, remaining)
+                for info in nested.infolist():
+                    if not info.filename.endswith(".npy"):
+                        raise HUGIMLSerializationError("Model NumPy archive contains a non-array member.")
+                    content = _read_archive_member(nested, info, remaining)
+                    remaining -= len(content)
+                    member = io.BytesIO(content)
                     version = np.lib.format.read_magic(member)
                     if version == (1, 0):
                         shape, _, dtype = np.lib.format.read_array_header_1_0(member)
@@ -1624,18 +1697,19 @@ def _load_v3(path: str | os.PathLike) -> Any:
                         shape, _, dtype = np.lib.format.read_array_header_2_0(member)
                     else:
                         raise HUGIMLSerializationError("Unsupported NumPy member format version.")
-                    count = math.prod(shape)
                     if (
                         dtype.hasobject
                         or any(dim < 0 for dim in shape)
-                        or count * dtype.itemsize != info.file_size - member.tell()
+                        or math.prod(shape) * dtype.itemsize != len(content) - member.tell()
                     ):
                         raise HUGIMLSerializationError(
                             "Invalid NumPy member shape, dtype, or byte length."
                         )
-        buf.seek(0)
-        with np.load(buf, allow_pickle=False) as loaded:
-            return dict(loaded)
+                    member.seek(0)
+                    arrays[info.filename[:-4]] = np.lib.format.read_array(member, allow_pickle=False)
+        except (zipfile.BadZipFile, OSError, EOFError, ValueError, zlib.error) as exc:
+            raise HUGIMLSerializationError(f"Invalid NumPy archive {name}: {exc}") from exc
+        return arrays
 
     # ── Reconstruct the classifier ────────────────────────────────────────────
     from hugiml.classifier import FitMetadata, HUGIMLClassifier
@@ -2039,7 +2113,7 @@ def _load_v3(path: str | os.PathLike) -> Any:
     clf.td_ = _deserialize_td(td_config, td_arrays)
 
     # Downstream estimator
-    clf.model_ = _deserialize_estimator(est_config, est_arrays)
+    clf.model_ = _deserialize_estimator(est_config, est_arrays, allow_pickle=allow_pickle)
 
     # Threading lock (always fresh)
     import threading
@@ -2060,7 +2134,7 @@ def _load_v3(path: str | os.PathLike) -> Any:
 # ---------------------------------------------------------------------------
 
 
-def _load_legacy(path: str | os.PathLike) -> Any:
+def _load_legacy(path: str | os.PathLike, *, require_hmac: bool | None = None) -> Any:
     """Load a model saved in the v1/v2 HMAC-pickle envelope format."""
     import pickle  # nosec B403 – legacy loader uses RestrictedUnpickler
 
@@ -2095,15 +2169,13 @@ def _load_legacy(path: str | os.PathLike) -> Any:
                 f"HMAC verification failed for {path}.  "
                 "The file may have been tampered with or was saved with a different key."
             )
-    elif _require_hmac():
+    elif (_require_hmac() if require_hmac is None else require_hmac):
         raise HUGIMLSerializationError(
             "HUGIML_REQUIRE_MODEL_HMAC is enabled but HUGIML_MODEL_HMAC_KEY is not configured."
         )
     elif stored_tag != b"\x00" * _HMAC_LEN:
-        logger.warning(
-            "Legacy model %s has an HMAC tag but HUGIML_MODEL_HMAC_KEY is not set; "
-            "skipping authentication.",
-            path,
+        raise HUGIMLSerializationError(
+            f"Legacy model {path} is signed. Configure HUGIML_MODEL_HMAC_KEY to verify it."
         )
 
     try:

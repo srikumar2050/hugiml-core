@@ -4,6 +4,14 @@ All notable changes to hugiml-core are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
+## [1.1.25] - 2026-12-12
+
+- Hardened native input validation, model archive loading, and authenticated inference. Limited scikit-learn to versions below 1.10.
+- Improved pruning, calibration, adaptive binning, rare-class tuning, and audit metrics. RPTE parallel search preserves seeded candidate order when gains tie.
+- Release validation exceeded 95% line coverage in the core package with both the base CI dependencies and the optional release dependencies.
+- Added a companion governed agentic proof of concept on the `governed-agentic-poc` branch.
+
+---
 ## [1.1.24] - 2026-11-06
 
 - Added a bounded live dashboard (Render) with sample datasets, estimator selection, and pruning comparisons.

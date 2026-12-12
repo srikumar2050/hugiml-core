@@ -1049,9 +1049,10 @@ class _TrainingMixin:
 
         return self
 
-    def _direct_downstream_uses_logistic_fit(self) -> bool:
+    def _direct_downstream_uses_logistic_fit(self, estimator: Any = None) -> bool:
         """Whether the outer downstream estimator is itself logistic/log-loss."""
-        estimator = getattr(self, "base_estimator", None)
+        if estimator is None:
+            estimator = getattr(self, "base_estimator", None)
         if estimator is None:
             return True
         estimator = getattr(estimator, "estimator", estimator)
@@ -1795,6 +1796,8 @@ class _TrainingMixin:
         -------
         np.ndarray, shape (n_samples, n_classes)
         """
+        if getattr(self, "_pruning_requires_refit_", False):
+            raise RuntimeError("Refit the downstream model after removing patterns.")
         check_is_fitted(self)
         if self._is_constant_prior_fallback_active():
             t0 = time.perf_counter()
@@ -1809,15 +1812,17 @@ class _TrainingMixin:
         # pattern matrix only; original_plus_* downstream columns are fitted
         # from raw X_train_original_for_downstream and therefore must transform
         # the raw test input as well.
-        X_test_original_for_downstream = X_test
-        # ── Adaptive pre-binning ─────────────────────────────────────────
-        if getattr(self, "adaptive_binning", False) and getattr(self, "_bin_edges_", None):
-            X_test = self._prebin_for_predict(X_test)
-        # ─────────────────────────────────────────────────────────────────
         t0 = time.perf_counter()
-
         budget_ms = self.max_predict_ms
+        adaptive = self.adaptive_binning and bool(getattr(self, "_bin_edges_", None))
+        if adaptive and not isinstance(X_test, pd.DataFrame) and budget_ms is not None:
+            X_test = np.asarray(X_test)
+            if X_test.ndim == 1:
+                X_test = X_test.reshape(1, -1)
+        X_test_original_for_downstream = X_test
         if budget_ms is None or not isinstance(X_test, (pd.DataFrame, np.ndarray)):
+            if adaptive:
+                X_test = self._prebin_for_predict(X_test)
             Z_test = self._build_test_hup(X_test)
             X_downstream = self._make_downstream_features(
                 X_test_original_for_downstream, Z_test, fit=False
@@ -1837,23 +1842,28 @@ class _TrainingMixin:
         completed = 0
         is_df = isinstance(X_test, pd.DataFrame)
 
-        for start in range(0, n, chunk_size):
+        def budget_expired() -> bool:
             elapsed_ms = (time.perf_counter() - t0) * 1000
             if elapsed_ms > budget_ms:
                 warnings.warn(
                     f"Prediction SLA exceeded ({elapsed_ms:.0f}ms > {budget_ms}ms) "
                     f"after {completed}/{n} rows.  Remaining rows filled with uniform.",
                     HUGIMLWarning,
-                    stacklevel=2,
+                    stacklevel=3,
                 )
+                return True
+            return False
+
+        for start in range(0, n, chunk_size):
+            if budget_expired():
                 break
             end = min(start + chunk_size, n)
-            chunk = X_test.iloc[start:end] if is_df else X_test[start:end]  # type: ignore[union-attr]
-            orig_chunk = (
-                X_test_original_for_downstream.iloc[start:end]
-                if isinstance(X_test_original_for_downstream, pd.DataFrame)
-                else X_test_original_for_downstream[start:end]
-            )
+            orig_chunk = X_test.iloc[start:end] if is_df else X_test[start:end]
+            chunk = orig_chunk
+            if adaptive:
+                chunk = self._prebin_for_predict(orig_chunk)
+                if budget_expired():
+                    break
             Z_chunk = self._build_test_hup(chunk)
             X_downstream_chunk = self._make_downstream_features(orig_chunk, Z_chunk, fit=False)
             X_downstream_chunk = self._apply_strict_topk_budget_transform(X_downstream_chunk)
@@ -1879,6 +1889,8 @@ class _TrainingMixin:
         -------
         np.ndarray, shape (n_samples,)
         """
+        if getattr(self, "_pruning_requires_refit_", False):
+            raise RuntimeError("Refit the downstream model after removing patterns.")
         check_is_fitted(self)
         if self._is_constant_prior_fallback_active():
             return self._constant_prior_predict(X_test)

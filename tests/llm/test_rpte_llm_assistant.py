@@ -209,9 +209,7 @@ def test_tune_model_candidate_sampling_gives_rpte_fair_representation():
     order = rng.permutation(len(candidates))[:6]
     sample = [candidates[i] for i in order]
     n_rpte = sum(1 for c in sample if c.get("base_estimator") is not None)
-    # Not asserting an exact count (that would over-fit to one seed) --
-    # just that RPTE is reachable at all, which the old candidates[:6]
-    # prefix could fail for small max_trials values depending on key order.
+    # A small trial budget must include an RPTE candidate.
     assert n_rpte >= 1
 
 

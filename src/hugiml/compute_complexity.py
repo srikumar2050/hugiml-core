@@ -51,7 +51,10 @@ from typing import Any
 import numpy as np
 from scipy import sparse
 from scipy.stats import t as student_t
+from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor
 from sklearn.utils.validation import check_is_fitted
+
+DEFAULT_COEFFICIENT_TOLERANCE = 1e-12
 
 MODEL_UNITS = "model units"
 MODEL_INSPECTION_UNITS = "model inspection units"
@@ -68,7 +71,7 @@ def get_complexity(
     mode: str | None = None,
     *,
     X: Any | None = None,
-    coefficient_tolerance: float = 1e-12,
+    coefficient_tolerance: float = DEFAULT_COEFFICIENT_TOLERANCE,
     confidence_level: float = 0.95,
 ) -> int | float | None:
     """Return one of the three complexity measures for a fitted estimator.
@@ -129,7 +132,7 @@ def get_instance_inspection_units(
     model: Any,
     X: Any,
     *,
-    coefficient_tolerance: float = 1e-12,
+    coefficient_tolerance: float = DEFAULT_COEFFICIENT_TOLERANCE,
 ) -> np.ndarray | None:
     """Return one instance-inspection count for every row in X.
 
@@ -177,7 +180,7 @@ def get_complexity_report(
     model: Any,
     *,
     X: Any | None = None,
-    coefficient_tolerance: float = 1e-12,
+    coefficient_tolerance: float = DEFAULT_COEFFICIENT_TOLERANCE,
     confidence_level: float = 0.95,
 ) -> dict[str, Any] | None:
     """Return model, model-inspection, and optional instance details.
@@ -220,7 +223,7 @@ def get_complexity_report(
         audit_method = getattr(candidate, "get_downstream_redundancy_audit", None)
         canonical = (
             audit_method(include_feature_names=False)
-            if callable(audit_method)
+            if callable(audit_method) and not candidate._is_constant_prior_fallback_active()
             else getattr(candidate, "_downstream_lr_canonicalization_", None)
         )
         if isinstance(canonical, dict):
@@ -1128,7 +1131,7 @@ def _flatten_estimators(value: Any) -> list[Any]:
     return []
 
 
-def _sklearn_tree_units(tree: Any) -> tuple[int, int]:
+def _sklearn_tree_units(tree: Any, active: np.ndarray | None = None) -> tuple[int, int]:
     children_left = np.asarray(tree.children_left, dtype=int)
     children_right = np.asarray(tree.children_right, dtype=int)
     leaf_count = 0
@@ -1139,8 +1142,9 @@ def _sklearn_tree_units(tree: Any) -> tuple[int, int]:
         left = int(children_left[node_id])
         right = int(children_right[node_id])
         if left < 0 and right < 0:
-            leaf_count += 1
-            path_units += depth
+            if active is None or active[node_id]:
+                leaf_count += 1
+                path_units += depth
             continue
         if right >= 0:
             stack.append((right, depth + 1))
@@ -1166,24 +1170,32 @@ def _sklearn_tree_depths(tree: Any) -> np.ndarray:
     return depths
 
 
+def _boosting_active_nodes(model: Any, tree: Any, tolerance: float) -> np.ndarray:
+    values = np.asarray(tree.value).reshape(int(tree.node_count), -1) * model.learning_rate
+    return np.any(np.isfinite(values) & (np.abs(values) > tolerance), axis=1)
+
+
 def _forest_complexity_report(model: Any, tolerance: float) -> dict[str, Any] | None:
-    del tolerance
     estimators = _flatten_estimators(getattr(model, "estimators_", None))
     tree_estimators = [estimator for estimator in estimators if hasattr(estimator, "tree_")]
     if not tree_estimators or len(tree_estimators) != len(estimators):
         return None
+    boosting = isinstance(model, (GradientBoostingClassifier, GradientBoostingRegressor))
     leaf_count = 0
     path_units = 0
     for estimator in tree_estimators:
-        leaves, paths = _sklearn_tree_units(estimator.tree_)
+        active = _boosting_active_nodes(model, estimator.tree_, tolerance) if boosting else None
+        leaves, paths = _sklearn_tree_units(estimator.tree_, active)
         leaf_count += leaves
         path_units += paths
     return _base_report(
         model_type="tree_ensemble",
         model_value=leaf_count,
-        model_unit="terminal_leaves",
+        model_unit="active_terminal_leaves" if boosting else "terminal_leaves",
         model_inspection_value=path_units,
-        model_inspection_unit="all_root_to_leaf_conditions",
+        model_inspection_unit=(
+            "all_active_root_to_leaf_conditions" if boosting else "all_root_to_leaf_conditions"
+        ),
         model_details={"tree_count": int(len(tree_estimators))},
         model_inspection_details={"tree_count": int(len(tree_estimators))},
     )
@@ -1194,7 +1206,6 @@ def _forest_instance_inspection_units(
     X: Any,
     tolerance: float,
 ) -> np.ndarray | None:
-    del tolerance
     estimators = _flatten_estimators(getattr(model, "estimators_", None))
     tree_estimators = [estimator for estimator in estimators if hasattr(estimator, "tree_")]
     if not tree_estimators or len(tree_estimators) != len(estimators):
@@ -1202,7 +1213,10 @@ def _forest_instance_inspection_units(
     result = np.zeros(_n_rows(X), dtype=np.int64)
     for estimator in tree_estimators:
         leaf_ids = np.asarray(estimator.apply(X), dtype=np.int64).reshape(-1)
-        result += _sklearn_tree_depths(estimator.tree_)[leaf_ids]
+        depths = _sklearn_tree_depths(estimator.tree_)[leaf_ids]
+        if isinstance(model, (GradientBoostingClassifier, GradientBoostingRegressor)):
+            depths *= _boosting_active_nodes(model, estimator.tree_, tolerance)[leaf_ids]
+        result += depths
     return result
 
 

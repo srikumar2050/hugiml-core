@@ -132,7 +132,7 @@ def test_archive_limit_precedes_expansion(tmp_path, monkeypatch, unsigned):
         ser.load_model(path)
 
 
-@pytest.mark.parametrize("kind", ["expanded", "shape", "duplicate"])
+@pytest.mark.parametrize("kind", ["expanded", "shape", "duplicate", "unsupported compression"])
 def test_nested_archive_validation(tmp_path, monkeypatch, unsigned, kind):
     path = tmp_path / "model.hugiml"
     X = pd.DataFrame({"a": range(40)})
@@ -211,3 +211,69 @@ def test_fit_and_prepare_reject_fractional_labels():
     for action in (HUGIMLClassifier().fit, HUGIMLClassifier().prepareXy):
         with pytest.raises(HUGIMLValidationError):
             action(X, y)
+
+
+def test_outer_archive_rejects_unsupported_compression_before_opening_member(tmp_path, monkeypatch):
+    pytest.importorskip("bz2")
+    path = tmp_path / "model.hugiml"
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_BZIP2) as archive:
+        archive.writestr("manifest.json", b"{}")
+
+    def must_not_open(*args, **kwargs):
+        pytest.fail("Unsupported compression reached the decompressor")
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", must_not_open)
+    with pytest.raises(HUGIMLSerializationError, match="Unsupported model archive compression"):
+        ser.load_model(path)
+
+
+@pytest.mark.parametrize(
+    ("remaining", "error"),
+    [(3, "Expanded model exceeds"), (32, "declared byte length")],
+)
+def test_member_reader_checks_actual_output(remaining, error):
+    payload = b"ordinary data"
+    archive_buffer = io.BytesIO()
+    with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as writer:
+        writer.writestr("manifest.json", payload)
+    with zipfile.ZipFile(archive_buffer) as archive:
+        import copy
+
+        info = copy.copy(archive.getinfo("manifest.json"))
+        info.file_size = 2
+        with pytest.raises(HUGIMLSerializationError, match=error):
+            ser._read_archive_member(archive, info, remaining)
+
+
+def test_model_load_policy_controls_authenticated_and_pickle_formats(tmp_path, unsigned, monkeypatch):
+    from sklearn.ensemble import RandomForestClassifier
+
+    X = pd.DataFrame(np.random.default_rng(70).normal(size=(80, 3)), columns=list("abc"))
+    y = (X.a > 0).astype(int)
+    regular = HUGIMLClassifier(L=1, topK=8, n_jobs=1).fit(X, y)
+    fallback = HUGIMLClassifier(
+        L=1, topK=8, n_jobs=1, base_estimator=RandomForestClassifier(n_estimators=3, random_state=70)
+    ).fit(X, y)
+    regular_path = tmp_path / "regular.hugiml"
+    fallback_path = tmp_path / "fallback.hugiml"
+    legacy_path = tmp_path / "legacy.hugiml"
+    legacy_path.write_bytes(b"HUGI" + struct.pack("<I", 2) + bytes(32) + pickle.dumps(regular))
+    ser.save_model(regular, regular_path)
+    ser.save_model(fallback, fallback_path)
+
+    np.testing.assert_allclose(
+        ser.load_model(regular_path, allow_pickle=False).predict_proba(X), regular.predict_proba(X)
+    )
+    with pytest.raises(HUGIMLSerializationError, match="requires HUGIML_MODEL_HMAC_KEY"):
+        ser.load_model(regular_path, require_hmac=True)
+    for path in (fallback_path, legacy_path):
+        with pytest.raises(HUGIMLSerializationError, match="Pickle-based model restoration is disabled"):
+            ser.load_model(path, allow_pickle=False)
+
+    monkeypatch.setenv("HUGIML_MODEL_HMAC_KEY", "4a" * 32)
+    with pytest.raises(HUGIMLSerializationError, match="HMAC verification failed"):
+        ser.load_model(regular_path, require_hmac=True)
+    ser.save_model(fallback, fallback_path)
+    np.testing.assert_allclose(
+        ser.load_model(fallback_path, require_hmac=True).predict_proba(X), fallback.predict_proba(X)
+    )

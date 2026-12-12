@@ -159,7 +159,60 @@ def test_flask_root_and_dash_layout():
     assert b"cd-results-page" in layout.data
 
 
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.1", "example.test"])
+def test_launcher_debug_rejects_non_loopback(host, capsys):
+    from hugiml.causal_dashboard import launcher
+
+    with pytest.raises(SystemExit, match="2"):
+        launcher.main(["--host", host, "--debug", "--no-open"])
+    assert "Dash debug mode requires a loopback host." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("host,debug", [("127.0.0.1", True), ("::1", True),
+                                      ("LOCALHOST", True), ("0.0.0.0", False)])
+def test_launcher_accepts_supported_host(host, debug, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from hugiml.causal_dashboard import dash_app, launcher
+
+    args = ["--host", host, "--no-open"]
+    if debug:
+        args.append("--debug")
+    run = Mock()
+    monkeypatch.setattr(dash_app, "create_app", lambda _: SimpleNamespace(run=run))
+
+    assert launcher.main(args) == 0
+    run.assert_called_once_with(host=host, port=8052, debug=debug, use_reloader=False)
+
+
 def test_launcher_url():
     from hugiml.causal_dashboard.launcher import _browser_url
 
     assert _browser_url("127.0.0.1", 8052) == "http://localhost:8052/"
+
+
+@pytest.mark.parametrize("role", ["treatment", "outcome"])
+def test_metadata_backed_analysis_rejects_fractional_labels(role, monkeypatch):
+    from hugiml.causal_dashboard.dash_app import _STATE, create_app
+    from hugiml.causal_dashboard.data import load_demo
+
+    app = create_app()
+    run = next(
+        entry["callback"].__wrapped__
+        for key, entry in app.callback_map.items()
+        if "cd-analysis-key.data" in key and entry["inputs"][0]["id"] == "cd-run"
+    )
+    frame, metadata = load_demo()
+    frame = frame.sample(n=300, random_state=14).reset_index(drop=True)
+    column = metadata[role]
+    frame[column] = frame[column] + 0.4
+    monkeypatch.setitem(
+        _STATE["datasets"], "invalid-label-test",
+        {"df": frame, "meta": metadata, "label": "Credit"},
+    )
+    _, message, _, _ = run(
+        1, "invalid-label-test", metadata["treatment"], metadata["outcome"],
+        metadata["adjustment_set"], [], "quick", "roc_auc",
+    )
+    assert f"{role.title()} must be binary and encoded as 0/1" in message

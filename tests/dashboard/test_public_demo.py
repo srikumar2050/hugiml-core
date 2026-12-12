@@ -615,3 +615,39 @@ def test_case_sample_is_bounded_reproducible_and_stratified():
     assert sample_indices([0, 1, 0]) == [0, 1, 2]
     assert sample_indices([]) == []
     assert len(sample_indices([0] * 599 + [1], 100)) == 100
+
+
+def test_public_lr_pruning_preserves_main_effect_policy(monkeypatch):
+    from pruning_workflow import compare, inventory
+    from worker import fit_baseline
+
+    from hugiml.pruning import PatternEditor
+
+    fitted = fit_baseline("credit", "lr", 20, 2)
+    context, _, _, X_holdout, y_holdout = fitted
+    original = context["model"]
+    workflow = inventory(context, X_holdout, y_holdout)
+    finalized = PatternEditor.finalize
+    candidates = []
+
+    def capture_candidate(editor):
+        candidate = finalized(editor)
+        candidates.append(candidate)
+        return candidate
+
+    monkeypatch.setattr(PatternEditor, "finalize", capture_candidate)
+    request = {"fingerprint": workflow["fingerprint"], "kind": "patterns", "items": [0]}
+    result = compare(lambda *_: fitted, "credit", "lr", 20, 2, request)
+    candidate, = candidates
+    names = candidate.get_downstream_features()
+    sources = candidate._get_downstream_feature_source_sets()
+    contexts = [source for name, source in zip(names, sources) if not name.startswith("orig:")]
+    assert contexts
+    assert all(
+        not left.intersection(right)
+        for index, left in enumerate(contexts)
+        for right in contexts[index + 1:]
+    )
+    assert candidate.fit_metadata_.n_patterns == result["summary"]["pruned"]["patterns"]
+    assert candidate.fit_metadata_.n_downstream_features == len(names)
+    assert len(original.patterns_) == len(candidate.patterns_) + 1

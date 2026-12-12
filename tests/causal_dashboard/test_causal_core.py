@@ -369,3 +369,129 @@ def test_repeated_cross_fitting_produces_complete_robustness_tables():
         "0.05–0.95",
         "0.10–0.90",
     ]
+
+
+@pytest.mark.parametrize("role", ["Treatment", "Outcome"])
+@pytest.mark.parametrize("invalid", ["fractional", "missing-boolean"])
+def test_causal_classifier_rejects_invalid_binary_labels(role, invalid):
+    from hugiml.causal import CausalHUGClassifier
+
+    labels = (
+        [0.4, 1.4, 0.4, 1.4]
+        if invalid == "fractional"
+        else pd.array([False, True, None, True], dtype="boolean")
+    )
+    X = pd.DataFrame({"t": [0, 0, 1, 1], "x": [0, 1, 2, 3]})
+    y = [0, 1, 0, 1]
+    if role == "Treatment":
+        X["t"] = labels
+    else:
+        y = labels
+    with pytest.raises(ValueError, match=rf"{role} must be binary and encoded as 0/1"):
+        CausalHUGClassifier(treatment="t").fit(X, y)
+
+
+def test_causal_upload_reads_tsv_and_rejects_invalid_metadata():
+    from hugiml.causal_dashboard.data import read_data_upload, read_metadata_upload
+
+    uploaded = read_data_upload(_upload(b"treatment\toutcome\n0\t1\n1\t0\n"), "case.TSV")
+    pd.testing.assert_frame_equal(uploaded, pd.DataFrame({"treatment": [0, 1], "outcome": [1, 0]}))
+    with pytest.raises(ValueError, match="Supported data uploads"):
+        read_data_upload(_upload(b"treatment,outcome\n0,1\n"), "case.txt")
+    with pytest.raises(ValueError, match="at least two columns"):
+        read_data_upload(_upload(b"treatment\n0\n1\n"), "case.csv")
+    with pytest.raises(ValueError, match="must be a JSON file"):
+        read_metadata_upload(_upload(b"{}"), "case.txt")
+    with pytest.raises(ValueError, match="not valid UTF-8 JSON"):
+        read_metadata_upload(_upload(b"\xff"), "case.json")
+
+
+@pytest.mark.parametrize(
+    "frame,treatment,covariates,message",
+    [
+        (pd.DataFrame(), "t", ["x"], "non-empty dataset"),
+        (pd.DataFrame({"t": [0, 1], "y": [1, 0], "x": [1, 4]}), "t", [], "adjustment"),
+        (pd.DataFrame({"t": [0, 0], "y": [1, 0], "x": [1, 4]}), "t", ["x"], "both 0 and 1"),
+    ],
+)
+def test_causal_diagnostics_reject_unsupported_inputs(frame, treatment, covariates, message):
+    from hugiml.causal_dashboard.diagnostics import diagnostic_summary
+
+    with pytest.raises(ValueError, match=message):
+        diagnostic_summary(frame, treatment=treatment, outcome="y", covariates=covariates, study_type="observational")
+
+
+@pytest.mark.parametrize(
+    "override,message",
+    [
+        ({"adjustment_set": ["x", "x"]}, "duplicate columns"),
+        ({"edges": [["T", "missing"]]}, "references an unknown node"),
+        ({"nodes": [{"id": "T", "role": "treatment"}, {"id": "T", "role": "outcome"}]}, "Duplicate DAG node"),
+        ({"nodes": [{"id": "T", "role": "treatment"}, {"id": "x", "role": "outcome"}]}, "declared outcome"),
+    ],
+)
+def test_causal_metadata_rejects_ambiguous_graph_roles(override, message):
+    from hugiml.causal_dashboard.metadata import validate_causal_metadata
+
+    metadata = {
+        "treatment": "T",
+        "outcome": "Y",
+        "nodes": [{"id": "T", "role": "treatment"}, {"id": "Y", "role": "outcome"}],
+    }
+    with pytest.raises(ValueError, match=message):
+        validate_causal_metadata({**metadata, **override}, ["T", "Y", "x"])
+
+
+def test_causal_roles_accept_boolean_and_ignore_empty_columns():
+    from hugiml.causal_dashboard.data import dataset_roles, load_metadata_schema
+
+    frame = pd.DataFrame({"T": [False, True], "Y": [1, 0], "empty": [np.nan, np.nan]})
+    roles = dataset_roles(frame, None, metadata_backed=False)
+
+    assert roles["treatment"] == "T"
+    assert roles["outcome"] == "Y"
+    assert roles["binary"] == ["T", "Y"]
+    assert set(load_metadata_schema()["required"]) >= {"treatment", "outcome"}
+
+
+def test_causal_upload_checks_decoded_size_and_data_uri(monkeypatch):
+    from hugiml.causal_dashboard import data
+
+    with pytest.raises(ValueError, match="base64 data URI"):
+        data.read_data_upload("invalid payload", "data.csv")
+    monkeypatch.setattr(data, "_MAX_UPLOAD_BYTES", 2)
+    with pytest.raises(ValueError, match="exceeds the 100 MB limit"):
+        data.read_data_upload(_upload(b"abc"), "data.csv")
+
+
+@pytest.mark.parametrize(
+    "baseline,module_name,class_name",
+    [("T-XGB", "xgboost", "XGBClassifier"), ("T-LGBM", "lightgbm", "LGBMClassifier")],
+)
+def test_boosted_baseline_factory_reports_missing_package_and_applies_overrides(
+    monkeypatch, baseline, module_name, class_name
+):
+    import sys
+    from types import ModuleType
+    from unittest.mock import Mock, sentinel
+
+    from hugiml.causal_baselines import baseline_estimator_factory
+
+    monkeypatch.setitem(sys.modules, module_name, None)
+    with pytest.raises(RuntimeError, match=f"{baseline} requires the causal optional dependencies"):
+        baseline_estimator_factory(baseline, random_state=7)
+
+    constructor = Mock(return_value=sentinel.estimator)
+    module = ModuleType(module_name)
+    setattr(module, class_name, constructor)
+    monkeypatch.setitem(sys.modules, module_name, module)
+    factory = baseline_estimator_factory(
+        baseline, random_state=7, params={"n_jobs": 1, "n_estimators": 13}
+    )
+
+    assert factory() is sentinel.estimator
+    options = constructor.call_args.kwargs
+    assert options["random_state"] == 7
+    assert options["subsample"] == 0.85
+    assert options["n_jobs"] == 1
+    assert options["n_estimators"] == 13

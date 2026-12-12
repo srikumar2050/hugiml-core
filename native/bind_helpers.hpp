@@ -96,6 +96,8 @@ inline void extract_cat_data(
 
     auto icb = is_cat_arr.unchecked<1>();
     py::list raw_list = X_cat_raw_py.cast<py::list>();
+    if (raw_list.size() != static_cast<size_t>(p))
+        throw std::invalid_argument("X_cat_raw length must equal the feature count");
 
     for (int j = 0; j < p; j++) {
         if (!static_cast<bool>(icb(j))) continue;
@@ -104,6 +106,7 @@ inline void extract_cat_data(
         out_strs[j].resize(n);
         out_valid[j].resize(n, false);
         py::array arr = col_obj.cast<py::array>();
+        validate_1d_array(arr, "X_cat_raw column", n);
         py::list  lst = arr.attr("tolist")().cast<py::list>();
         for (int r = 0; r < n; r++) {
             py::object val = lst[r];

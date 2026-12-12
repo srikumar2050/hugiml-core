@@ -13,6 +13,8 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
+from hugiml.causal import _binary_labels
+
 
 def _validate_inputs(
     df: pd.DataFrame, treatment: str, outcome: str, covariates: Sequence[str]
@@ -28,15 +30,10 @@ def _validate_inputs(
         raise ValueError("Treatment/outcome cannot be adjustment variables.")
     if not covariates:
         raise ValueError("Select at least one adjustment or pre-treatment covariate.")
-    try:
-        t = pd.to_numeric(df[treatment], errors="raise").astype(int).to_numpy()
-        y = pd.to_numeric(df[outcome], errors="raise").astype(int).to_numpy()
-    except Exception as exc:
-        raise ValueError("Treatment and outcome must be binary 0/1 columns.") from exc
+    t = _binary_labels(df[treatment], "Treatment")
+    y = _binary_labels(df[outcome], "Outcome")
     if set(np.unique(t)) != {0, 1}:
         raise ValueError("Treatment must contain both 0 and 1 groups.")
-    if set(np.unique(y)) - {0, 1}:
-        raise ValueError("Outcome must be encoded 0/1.")
     return t, y
 
 

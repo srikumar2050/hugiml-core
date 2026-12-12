@@ -60,6 +60,10 @@ Analysts may need to remove patterns that reference protected attributes, have e
    governed_clf = editor.finalize()
    editor.save_audit_report("pattern_pruning_audit.json")
 
+Use ``editor.refit_rpte_direct_terms(X_train, y_train, terms)`` to remove named
+RPTE direct terms while keeping the fitted trees and mined vocabulary.
+Recalibrate on held-out data if needed.
+
 Audit artifacts
 ---------------
 

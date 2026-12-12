@@ -15,7 +15,7 @@
 # ---------------------------------------------------------------------------
 # Stage 1 — Build wheel
 # ---------------------------------------------------------------------------
-FROM python:3.12-slim AS builder
+FROM python:3.12-slim-trixie AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -49,7 +49,7 @@ RUN pip install --no-cache-dir --upgrade pip build \
 # ---------------------------------------------------------------------------
 # Stage 2 — Runtime image
 # ---------------------------------------------------------------------------
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim-trixie AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -57,7 +57,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # Runtime: libgomp for OpenMP parallelism
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        libc-bin libc6 libssl3t64 openssl openssl-provider-legacy libzstd1 \
+    && apt-get install -y --no-install-recommends \
         libgomp1 \
         curl \
         && rm -rf /var/lib/apt/lists/*

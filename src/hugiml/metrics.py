@@ -229,18 +229,26 @@ def top_k_cumulative_contribution(clf: Any, ks: list[int] | None = None) -> dict
     Returns
     -------
     dict mapping k → cumulative fraction (float in [0, 1])
+    Values are NaN when the fitted estimator does not expose pattern coefficients.
     """
     _require_fitted(clf)
     if ks is None:
         ks = [1, 5, 10, 20, 50]
 
-    # Retrieve coefficients
     try:
         imp = clf.feature_importances()
-        abs_coefs = imp["abs_coefficient"].values.astype(float)
-    except Exception:
-        # Fallback: use utility as proxy
-        abs_coefs = np.array([pe.utility for pe in clf.patterns_], dtype=float)
+        abs_coefs = imp.loc[imp["feature_type"].eq("pattern"), "abs_coefficient"].to_numpy(
+            dtype=float
+        )
+    except (AttributeError, KeyError, NotImplementedError, TypeError, ValueError):
+        import warnings
+
+        warnings.warn(
+            "Pattern coefficient concentration is unavailable for this estimator.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return dict.fromkeys(ks, float("nan"))
 
     total = float(abs_coefs.sum())
     if total == 0:

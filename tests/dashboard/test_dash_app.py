@@ -429,6 +429,69 @@ class TestLauncher:
         finally:
             sys.argv = old
 
+    @pytest.mark.parametrize("via_env", [False, True])
+    def test_light_launch_forwards_server_and_app_options(self, monkeypatch, via_env):
+        import sys
+
+        from streamlit.web import cli
+
+        from hugiml.dashboard import launcher
+
+        args = [
+            "hugiml-dashboard", "--host", "127.0.0.2", "--port", "8519",
+            "--no-open", "--debug", "--cv", "4", "--random-state", "19",
+        ]
+        monkeypatch.delenv("HUGIML_UI", raising=False)
+        if via_env:
+            monkeypatch.setenv("HUGIML_UI", "streamlit")
+        else:
+            args.extend(["--ui", "light"])
+        monkeypatch.setattr(sys, "argv", args)
+        calls = []
+        monkeypatch.setattr(cli, "main", lambda: calls.append(sys.argv[:]))
+
+        launcher.main()
+
+        assert len(calls) == 1
+        assert calls[0][3:] == [
+            "--server.address", "127.0.0.2", "--server.port", "8519",
+            "--server.headless", "true", "--logger.level", "debug",
+            "--", "--cv=4", "--random-state=19",
+        ]
+
+    @pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.1", "example.test"])
+    def test_dash_debug_rejects_non_loopback(self, monkeypatch, capsys, host):
+        import sys
+
+        from hugiml.dashboard import launcher
+
+        monkeypatch.delenv("HUGIML_UI", raising=False)
+        monkeypatch.setattr(sys, "argv", ["hugiml-dashboard", "--debug", "--host", host])
+        with pytest.raises(SystemExit, match="2"):
+            launcher.main()
+        assert "Dash debug mode requires a loopback host." in capsys.readouterr().err
+
+    @pytest.mark.parametrize("host,debug", [("127.0.0.1", True), ("::1", True),
+                                          ("LOCALHOST", True), ("0.0.0.0", False)])
+    def test_dash_accepts_supported_host(self, monkeypatch, host, debug):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from hugiml.dashboard import dash_app, launcher
+
+        monkeypatch.delenv("HUGIML_UI", raising=False)
+        args = ["hugiml-dashboard", "--host", host, "--no-open"]
+        if debug:
+            args.append("--debug")
+        monkeypatch.setattr(sys, "argv", args)
+        run = Mock()
+        monkeypatch.setattr(dash_app, "create_app", lambda _: SimpleNamespace(run=run))
+
+        launcher.main()
+
+        run.assert_called_once_with(host=host, port=8050, debug=debug, use_reloader=False)
+
     def test_init_launch_dashboard_importable(self):
         from hugiml.dashboard import launch_dashboard
 
@@ -521,6 +584,9 @@ class TestRepresentationPruningExecution:
         )
         assert "pattern:age=high" not in transformed.columns
         assert result.removed_columns == ["pattern:age=high"]
+        assert result.score is None
+        assert result.rows == []
+        assert len(result.estimator.predict(transformed)) == len(y)
 
     def test_augmented_column_is_removed_from_fitted_representation(self):
         from hugiml.dashboard.runner import fit_representation_pruned_downstream
@@ -536,3 +602,19 @@ class TestRepresentationPruningExecution:
         )
         assert "augmented_pair:age__x__income" not in transformed.columns
         assert result.removed_columns == ["augmented_pair:age__x__income"]
+        assert result.score is None
+        assert result.rows == []
+
+    def test_pruning_view_omits_comparison_for_cached_representation_score(self):
+        from types import SimpleNamespace
+
+        from dash import dcc
+
+        from hugiml.dashboard.dash_components.pages.pruning import render_result
+
+        X, _ = self.data()
+        ctx = {"model": self.Model(), "X": X, "result": SimpleNamespace(best_score_=0.8)}
+        view = render_result(ctx, SimpleNamespace(score=0.99), "HUG patterns", ["age=high"])
+        assert "requires a holdout independent of fitting" in str(view)
+        assert not any(isinstance(child, dcc.Graph) for child in view.children)
+        assert "0.99" not in str(view)

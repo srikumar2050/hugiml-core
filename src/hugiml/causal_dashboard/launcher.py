@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import webbrowser
+from ipaddress import ip_address
 
 
 def _browser_url(host: str, port: int) -> str:
@@ -45,6 +46,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--debug", action="store_true")
     p.add_argument("--no-open", action="store_true")
     args = p.parse_args(argv)
+    if args.debug and args.host.lower() != "localhost":
+        try:
+            loopback = ip_address(args.host).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            p.error("Dash debug mode requires a loopback host.")
     try:
         from .dash_app import create_app
     except ModuleNotFoundError as exc:

@@ -85,12 +85,7 @@ spec:
     metadata:
       labels:
         app: hugiml-server
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/path: "/metrics"
-        prometheus.io/port: "8080"
-        # Pin to a specific digest in production; use SHA256 of the image manifest.
-        # imageDigest: sha256:<digest>
+      # Configure the Prometheus job for /metrics with a bearer token from hugiml-auth.
     spec:
       securityContext:
         runAsNonRoot: true

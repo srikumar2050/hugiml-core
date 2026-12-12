@@ -45,8 +45,8 @@ def check(base, dataset="credit", mode="auto"):
             {"id": "demo-dataset", "property": "value", "value": dataset},
             {"id": "demo-mode", "property": "value", "value": mode},
             {"id": "demo-rendered", "property": "data", "value": None},
-            {"id": "demo-topk", "property": "value", "value": 100},
-            {"id": "demo-order", "property": "value", "value": 2},
+            {"id": "demo-topk", "property": "value", "value": 20},
+            {"id": "demo-order", "property": "value", "value": 1},
         ],
     )
 

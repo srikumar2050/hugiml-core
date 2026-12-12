@@ -754,7 +754,7 @@ def main() -> int:
 
 
 # =============================================================================
-# Consolidated unit coverage for shared grid and helper behavior
+# Shared grid and helper behavior.
 # =============================================================================
 
 

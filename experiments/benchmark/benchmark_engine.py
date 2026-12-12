@@ -4762,7 +4762,10 @@ def tabarena_details(data):
 
 def tabarena_sections(data):
     details = tabarena_details(data)
-    esc = lambda value: html.escape(str(value))
+
+    def esc(value):
+        return html.escape(str(value))
+
     grid = details["hyperparameters"]
     def value_text(name, value):
         if name == "base_estimator":
