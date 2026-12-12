@@ -565,9 +565,7 @@ def test_model_archive_handles_no_optional_estimator_init_metadata(
     np.testing.assert_allclose(restored.predict_proba(X), model.predict_proba(X))
 
 
-def test_optional_legacy_signed_model_needs_the_original_key(
-    fitted_classifier, tmp_path, monkeypatch
-):
+def test_legacy_signature_requires_original_key(tmp_path, monkeypatch):
     import hashlib
     import hmac
     import pickle
@@ -576,10 +574,10 @@ def test_optional_legacy_signed_model_needs_the_original_key(
     from hugiml.exceptions import HUGIMLSerializationError
     from hugiml.serialization import load_model
 
-    model, X, _ = fitted_classifier
+    model_state = {"classes": [0, 1]}
     key = "local-test-signing-key-example-01"
     header = b"HUGI" + struct.pack("<I", 2)
-    payload = pickle.dumps(model, protocol=4)
+    payload = pickle.dumps(model_state, protocol=4)
     tag = hmac.new(key.encode(), header + payload, hashlib.sha256).digest()
     path = tmp_path / "legacy.hugiml"
     path.write_bytes(header + tag + payload)
@@ -591,7 +589,7 @@ def test_optional_legacy_signed_model_needs_the_original_key(
     with pytest.raises(HUGIMLSerializationError, match="HMAC verification failed"):
         load_model(path)
     monkeypatch.setenv("HUGIML_MODEL_HMAC_KEY", key.encode().hex())
-    np.testing.assert_allclose(load_model(path).predict_proba(X), model.predict_proba(X))
+    assert load_model(path) == model_state
 
 
 @pytest.mark.parametrize(

@@ -64,7 +64,8 @@ def test_v3_pickle_fallback_rejects_executable():
 
 
 @pytest.mark.parametrize(
-    "path", ["builtins.eval", "pandas.read_pickle", "numpy.load", "unknown.HUGIMLClassifier"]
+    "path",
+    ["builtins.eval", "builtins.getattr", "pandas.read_pickle", "numpy.load", "unknown.HUGIMLClassifier"],
 )
 def test_constructor_registry_rejects_functions(path):
     with pytest.raises(HUGIMLSerializationError, match="not approved"):
