@@ -25,13 +25,13 @@ HUGIML brings these capabilities together through a common analytical engine, en
 
 ```mermaid
 flowchart TD
- A[Business objective] --> B[Static workflow or local LLM]
- B --> C[Bounded experiment selection and validation]
+ A["Business<br/>objective"] --> B["Static flow<br/>or local LLM"]
+ B --> C["Experiment<br/>selection and<br/>validation"]
  C --> D[HUGIML-Core]
- D --> E[Predictive models and interpretable patterns]
- D --> F[Causal effect estimates]
- D --> G[Governance and audit artifacts]
- E --> H[Evidence-backed analytical report]
+ D --> E["Prediction<br/>and patterns"]
+ D --> F["Causal effect<br/>estimates"]
+ D --> G["Governance<br/>and audit"]
+ E --> H["Analytical<br/>report"]
  F --> H
  G --> H
 ```
